@@ -5,7 +5,7 @@ on:
     branches: ['codex/desktop-distribution']
     tags: ['v*']
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: true
@@ -53,6 +53,11 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Attach the Mac disk image to the release
+        if: matrix.platform == 'mac' && github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         with:
           name: MrGoose-${{ matrix.platform }}-${{ matrix.arch }}

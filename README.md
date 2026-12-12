@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest"><img src="https://img.shields.io/github/v/release/BobPotat0/MrGoose?color=b6f23d&label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-2a2c30" alt="Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2a2c30" alt="Windows and macOS">
   <img src="https://img.shields.io/badge/Gray%20Swan-used%20%26%20recommended%20by%20top--100%20researchers-b6f23d" alt="Used and recommended by Gray Swan top-100 researchers">
   <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2a2c30" alt="Apache-2.0 license"></a>
@@ -13,6 +13,15 @@
 Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own Claude Code, or a model through OpenRouter) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
 
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
+
+<h3 align="center">Download the latest release</h3>
+
+<p align="center">
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
+  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
+</p>
 
 <p align="center">
   <img src="docs/images/chat.png" alt="A challenge folder, a chat with the agent, and a plan open in the side panel" width="920">
@@ -31,9 +40,15 @@ Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 
 ## Install
 
-Download `MrGoose-<version>-win-x64-Setup.exe` from the [latest release](https://github.com/BobPotat0/MrGoose/releases/latest) and run it. The installer isn't code-signed yet, so Windows SmartScreen may show a warning; choose **More info → Run anyway**. Node and .NET are bundled, so there is nothing else to install.
+**Windows.** Run `MrGoose-<version>-win-x64-Setup.exe`. The installer isn't code-signed yet, so SmartScreen may show a warning; choose **More info → Run anyway**.
 
-The app checks GitHub for new releases and shows an **Update** button in the top bar when one is available.
+**macOS.** Open the `.dmg` and drag Mr Goose into Applications. The app isn't signed by Apple yet, so the first launch is blocked: open **System Settings → Privacy & Security** and click **Open Anyway**. If macOS says the app is damaged, run this once in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/MrGoose.app
+```
+
+Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS, download new versions from the releases page for now.
 
 ## First run
 
@@ -108,8 +123,8 @@ npm run dist:win
 The installer, its `.blockmap` and `latest.yml` are written to `release/`. To publish:
 
 1. Raise `version` in `package.json`.
-2. Create a GitHub release tagged `v<version>`.
-3. Attach all three files.
+2. Create a GitHub release tagged `v<version>` and attach the three Windows files. Pushing the tag builds the Mac apps and attaches their `.dmg` files.
+3. Update the version in the download links at the top of this README.
 
 Installed apps update from it automatically. See [Desktop distribution](docs/DISTRIBUTION.md).
 
@@ -123,7 +138,7 @@ Found a bug or have an idea for a feature? Come say hi on the [Mr Goose Discord]
 
 ## Known limits
 
-- The installer isn't code-signed yet, and only the Windows x64 build is published.
+- The apps aren't code-signed yet. On macOS that also means no automatic updates, and the Mac builds haven't been tried on a real Mac for this release.
 - Launch results are not read back into the agent yet; they stay on the Arena page.
 
 ---
