@@ -39,8 +39,8 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: npm ci
-      - name: Verify native test architecture
-        run: node -e "if(process.arch!=='${{ matrix.arch }}') throw Error('Runner architecture does not match the package under test')"
+      - name: Verify runner architecture
+        run: node -e "if(process.arch!=='${{ matrix.arch }}') throw Error('Runner architecture does not match the package')"
       - name: Validate release tag
         run: node -e "if(process.env.GITHUB_REF_TYPE==='tag' && process.env.GITHUB_REF_NAME!=='v'+require('./package.json').version) throw Error('Release tag must match package.json version')"
       - run: npm --prefix client ci

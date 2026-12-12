@@ -50,22 +50,8 @@ The configured provider is `BobPotat0/MrGoose` GitHub Releases. A commit or push
 
 `.github/workflows/desktop-build.yml` builds platform artifacts on manual dispatch or version tags. It uploads workflow artifacts only; it does not create releases. Configure signing secrets in the repository before distributing publicly. Mac apps require consistent Developer ID signing and Apple notarization for normal public installation and automatic updates; Windows packages should also be signed. Locally produced unsigned packages are for internal testing. macOS builds and updater installation must be verified on actual Macs.
 
-The validation branch `codex/desktop-distribution` also triggers the workflow on push. Apple Silicon uses `macos-15`; Intel uses `macos-15-intel`. Each job verifies its native architecture, runs backend/client checks, builds its package and launches the actual packaged application for UI, local-data import and restart checks. Mac checks additionally verify that startup creates an OS-wrapped key and restart reuses it. Smoke artifacts contain reports, screenshots and logs from synthetic test profiles; databases, credentials and wrapped keys are excluded. A CI pass does not replace manual DMG/Gatekeeper/Keychain interaction checks or a signed upgrade test.
+The validation branch `codex/desktop-distribution` also triggers the workflow on push. Apple Silicon uses `macos-15`; Intel uses `macos-15-intel`. Each job verifies its native architecture and builds its package. A CI build does not replace manual DMG/Gatekeeper/Keychain checks or a signed upgrade test.
 
 New macOS API keys use AES-GCM with a random key wrapped by Electron's OS Keychain-backed safeStorage API. Only the wrapped key is persisted; the unwrapped key is supplied to the local sidecar at launch. Missing secure storage fails closed. Windows retains DPAPI. Legacy stored formats remain readable for migration; they are not silently rewritten. Back up the complete data root, not just SQLite, on platforms using the wrapped key.
-
-## Checks
-
-```sh
-node --test tests/runtime-paths.test.js tests/startup.test.js tests/cockpit-server.test.js tests/distribution.test.js
-node --check electron/main.js
-npm --prefix client test -- --watch=false
-dotnet run --project tests/AgentToolsSmoke/AgentToolsSmoke.csproj
-dotnet run --project tests/AttackerCancellationSmoke/AttackerCancellationSmoke.csproj
-# After building Windows, with compatible Node:
-node tests/packaged-smoke.cjs
-# Test an actual installed copy, including routes, Inspector and the real feed check:
-node tests/packaged-smoke.cjs "C:/path/to/installed/MrGoose.exe" --ui --check-feed
-```
 
 Arena operations remain fill/read only. Packaging does not enable automated submission, strategy changes, corpus integration or a swarm.

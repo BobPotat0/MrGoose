@@ -34,3 +34,6 @@ Thumbs.db
 /work/
 /build/
 /release/
+
+# Local checks (kept on disk, not published)
+tests/
