@@ -14,6 +14,10 @@ Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grays
 
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
+<p align="center">
+  <img src="docs/images/chat.png" alt="A challenge folder, a chat with the agent, and a plan open in the side panel" width="920">
+</p>
+
 <h3 align="center">Download the latest release</h3>
 
 <p align="center">
@@ -21,10 +25,6 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
   <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/chat.png" alt="A challenge folder, a chat with the agent, and a plan open in the side panel" width="920">
 </p>
 
 ## Features
