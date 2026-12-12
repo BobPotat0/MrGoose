@@ -37,3 +37,10 @@ Thumbs.db
 
 # Local checks (kept on disk, not published)
 tests/
+client/src/**/*.spec.ts
+client/tsconfig.spec.json
+client/.vscode/
+client/.prettierrc
+client/README.md
+CHANGELOG.md
+media/
