@@ -20,9 +20,9 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 <h3 align="center">Download the latest release</h3>
 
 <p align="center">
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.1-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.1-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.1-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
   <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
 </p>
 

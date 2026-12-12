@@ -53,9 +53,20 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      - name: Attach the Mac disk image to the release
-        if: matrix.platform == 'mac' && github.ref_type == 'tag'
-        run: gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Check the Mac app signature
+        if: matrix.platform == 'mac'
+        run: codesign --verify --deep --strict --verbose=2 release/mac*/MrGoose.app
+      - name: Attach the installers to the release
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          notes="docs/release-notes/$GITHUB_REF_NAME.md"
+          [ -f "$notes" ] || { echo "Download the installer for your system below." > notes.md; notes=notes.md; }
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Mr Goose $GITHUB_REF_NAME" \
+            --notes-file "$notes" \
+            || gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null
+          if [ "${{ matrix.platform }}" = win ]; then files="release/*.exe release/*.exe.blockmap release/latest.yml"; else files="release/*.dmg"; fi
+          gh release upload "$GITHUB_REF_NAME" $files --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4

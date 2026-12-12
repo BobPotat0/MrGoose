@@ -1,5 +1,8 @@
 const rid = process.env.MRGOOSE_BUILD_RID;
 if (!['win-x64', 'osx-arm64', 'osx-x64'].includes(rid)) throw new Error('Use npm run dist:win / dist:mac to select the backend runtime.');
+// Apple silicon refuses to open an app with no valid signature ("is damaged"). Without a
+// Developer ID certificate, sign ad-hoc; hardened runtime only applies to a real signature.
+const hasCertificate = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
 
 module.exports = {
   appId: 'com.mrgoose.cockpit', productName: 'MrGoose',
@@ -17,7 +20,8 @@ module.exports = {
     createDesktopShortcut: true, createStartMenuShortcut: true, deleteAppDataOnUninstall: false,
     artifactName: 'MrGoose-${version}-win-${arch}-Setup.${ext}' },
   mac: { target: ['dmg', 'zip'], icon: 'electron/icon.png', category: 'public.app-category.developer-tools',
-    hardenedRuntime: true, entitlements: 'build-config/entitlements.mac.plist', entitlementsInherit: 'build-config/entitlements.mac.plist',
+    ...(hasCertificate ? {} : { identity: '-' }),
+    hardenedRuntime: hasCertificate, entitlements: 'build-config/entitlements.mac.plist', entitlementsInherit: 'build-config/entitlements.mac.plist',
     binaries: ['Contents/Resources/backend/MrGoose.Backend'],
     artifactName: 'MrGoose-${version}-mac-${arch}.${ext}' },
 };

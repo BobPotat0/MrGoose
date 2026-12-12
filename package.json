@@ -1,6 +1,6 @@
 {
   "name": "mrgoose",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Mr Goose — Gray Swan arena red-team cockpit (Electron shell + Angular renderer + C# backend sidecar).",
   "main": "electron/main.js",
