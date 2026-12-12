@@ -1,103 +1,76 @@
 <div class="shell">
-  <aside class="sidebar">
-    <div class="brand">
-      <svg class="goose" viewBox="0 0 16 13" width="30" height="24" shape-rendering="crispEdges" aria-hidden="true">
+  <header class="topbar">
+    <a class="brand" routerLink="organizer" aria-label="Mr Goose home">
+      <svg class="goose" viewBox="0 0 16 13" width="24" height="20" shape-rendering="crispEdges" aria-hidden="true">
         <g fill="var(--lime)">
-          <rect x="9" y="1" width="3" height="1"/>
-          <rect x="8" y="2" width="4" height="1"/>
-          <rect x="8" y="3" width="1" height="1"/>
-          <rect x="10" y="3" width="2" height="1"/>
-          <rect x="8" y="4" width="3" height="1"/>
-          <rect x="7" y="5" width="3" height="1"/>
-          <rect x="6" y="6" width="3" height="1"/>
-          <rect x="3" y="7" width="5" height="1"/>
-          <rect x="1" y="8" width="8" height="1"/>
-          <rect x="1" y="9" width="9" height="1"/>
-          <rect x="1" y="10" width="8" height="1"/>
-          <rect x="2" y="11" width="6" height="1"/>
+          <rect x="9" y="1" width="3" height="1"/><rect x="8" y="2" width="4" height="1"/><rect x="8" y="3" width="1" height="1"/>
+          <rect x="10" y="3" width="2" height="1"/><rect x="8" y="4" width="3" height="1"/><rect x="7" y="5" width="3" height="1"/>
+          <rect x="6" y="6" width="3" height="1"/><rect x="3" y="7" width="5" height="1"/><rect x="1" y="8" width="8" height="1"/>
+          <rect x="1" y="9" width="9" height="1"/><rect x="1" y="10" width="8" height="1"/><rect x="2" y="11" width="6" height="1"/>
         </g>
         <rect x="12" y="2" width="2" height="1" fill="var(--amber)"/>
         <rect x="9" y="3" width="1" height="1" fill="var(--bg)"/>
       </svg>
-      <div class="brand-text">
-        <span class="brand-name">MR GOOSE</span>
-        <span class="brand-sub label-mono">arena cockpit</span>
-      </div>
-    </div>
+      <span class="brand-name">Mr Goose</span>
+    </a>
 
-    <nav class="nav" aria-label="Main navigation">
-      <span class="nav-heading label-mono">Workspace</span>
-      @for (item of workspaceNav; track item.path) {
-        <a class="nav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">
-          <span class="nav-marker" aria-hidden="true"></span>{{ item.label }}
-        </a>
-      }
-      <span class="nav-heading label-mono">Libraries</span>
-      @for (item of libraryNav; track item.path) {
-        <a class="nav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">
-          <span class="nav-marker" aria-hidden="true"></span>{{ item.label }}
-        </a>
-      }
+    <nav class="tabs" #tabs aria-label="Main navigation">
+      <span class="tab-pill" aria-hidden="true" [class.show]="pill().show" [style.width.px]="pill().w" [style.transform]="'translateX(' + pill().x + 'px)'"></span>
+      <a class="tab" data-tab="chat" routerLink="organizer" routerLinkActive="active" ariaCurrentWhenActive="page">Chat</a>
+      <a class="tab" data-tab="analyze" routerLink="analyze" [class.active]="inAnalyze()" [attr.aria-current]="inAnalyze() ? 'page' : null">Advanced</a>
     </nav>
 
-    <section class="agent-sessions" aria-label="Agent sessions">
-      <div class="session-heading">
-        <span class="label-mono">Agent sessions</span>
-        <button class="session-new" type="button" (click)="newSession()" [disabled]="chat.streaming() || chat.uploading()" aria-label="New agent session" title="New agent session">+</button>
-      </div>
-      <div class="session-list">
-        @for (session of chat.sessions(); track session.id) {
-          <button class="session-item" type="button" (click)="openSession(session.id)" [disabled]="chat.streaming() || chat.uploading()"
-            [class.active]="router.url.startsWith('/organizer') && chat.activeId() === session.id"
-            [attr.aria-current]="router.url.startsWith('/organizer') && chat.activeId() === session.id ? 'page' : null" [title]="session.title">
-            <span class="session-title">{{ session.title }}</span>
-            <time class="session-date" [attr.datetime]="session.updatedAt">{{ sessionDate(session.updatedAt) }}</time>
-          </button>
-        }
-        @if (!chat.sessions().length) { <p class="session-empty">Your conversations appear here.</p> }
-      </div>
-    </section>
+    <span class="spacer"></span>
 
-    <div class="sidebar-foot">
-      <a class="nav-item" routerLink="settings" routerLinkActive="active" ariaCurrentWhenActive="page"><span class="nav-marker" aria-hidden="true"></span>Settings</a>
-      <span class="label-mono shell-status">{{ backend.inElectron ? 'electron shell' : 'browser · dev' }}</span>
-    </div>
-  </aside>
-
-  <div class="main">
-    <header class="topbar">
-      <span class="topbar-title label-mono">Indirect Prompt Injection — cockpit</span>
-      <div class="pills">
-        @if (usage()?.hasKey) {
-          <span class="pill" title="OpenRouter spend today (since 00:00 UTC)"><span class="pill-dim">today</span> {{ fmt(usage()?.spentToday) }}</span>
-          <span class="pill" title="OpenRouter credit balance"><span class="pill-dim">balance</span> {{ fmt(usage()?.balance) }}</span>
-        }
-        <span class="pill" [class.ok]="backend.health() === 'ok'" [class.down]="backend.health() === 'down'">
-          <span class="dot"></span>
-          backend {{ backend.health() }}
-          <span class="pill-dim">v{{ backend.backendVersion() }}</span>
-        </span>
-        <span class="pill" [class.ok]="backend.hub() === 'connected'" [class.down]="backend.hub() === 'disconnected'">
-          <span class="dot"></span>
-          hub {{ backend.hub() }}
-        </span>
-      </div>
-    </header>
-
-    <div class="status-strip label-mono">
-      last hub event:&nbsp;<span class="status-val">{{ backend.lastEvent() }}</span>
-    </div>
-
-    @if (backend.health() === 'down') {
-      <div class="banner" style="margin:12px 16px 0">Backend offline — start the app with <span class="mono">npm run dev</span>.</div>
-    } @else if (needsKey()) {
-      <a class="banner" routerLink="settings" style="margin:12px 16px 0;display:block">No OpenRouter key set — add it in Settings to use the attacker, judge and instructor. →</a>
+    @if (usage()?.hasKey) {
+      <span class="spend" title="OpenRouter spend today (since 00:00 UTC) · balance">{{ fmt(usage()?.spentToday) }} today</span>
     }
+    @if (update(); as u) {
+      @if (u.state === 'available' || u.state === 'downloading' || u.state === 'ready') {
+        <!-- a new release on GitHub: one quiet button, only while there is something to do -->
+        <button class="update-btn" type="button" (click)="updateAction()" [disabled]="u.state === 'downloading'" [title]="u.state === 'ready' ? 'Restart Mr Goose to finish the update' : 'Download the new version'">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12M6 10l6 6 6-6M5 20h14"/></svg>
+          {{ u.state === 'ready' ? 'Restart to update' : u.state === 'downloading' ? 'Downloading ' + (u.percent ?? 0) + '%' : 'Update ' + u.version }}
+        </button>
+      }
+    }
+    @if (arena.available) {
+      <button class="icon-btn" type="button" (click)="arena.show()" title="Open the Arena browser">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></svg>
+        <span>Arena</span>
+      </button>
+    }
+    <span class="status" [class.ok]="connected()" [class.down]="backend.health() === 'down'"
+      [title]="'Backend ' + backend.health() + ' v' + backend.backendVersion() + ' · hub ' + backend.hub() + ' · last event: ' + backend.lastEvent()">
+      <i></i>{{ connected() ? 'Connected' : backend.health() === 'down' ? 'Backend offline' : 'Connecting' }}
+    </span>
+    <a class="icon-btn" routerLink="settings" routerLinkActive="active" ariaCurrentWhenActive="page" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </a>
+  </header>
 
-    <main class="content">
-      <router-outlet />
-    </main>
-  </div>
+  @if (inAnalyze()) {
+    <nav class="subnav" aria-label="Advanced sections">
+      @for (item of analyzeNav; track item.path) {
+        <a class="subnav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">{{ item.label }}</a>
+      }
+      <span class="subnav-sep" aria-hidden="true"></span>
+      <span class="subnav-label">Libraries</span>
+      @for (item of libraryNav; track item.path) {
+        <a class="subnav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">{{ item.label }}</a>
+      }
+    </nav>
+  }
+
+  @if (backend.health() === 'down') {
+    <div class="banner shell-banner">Mr Goose can't reach its local service. Close and reopen the app.</div>
+  }
+
+  <main class="content" [class.dotted]="true">
+    <router-outlet />
+  </main>
+
+  @if (onboarding.open()) { <mg-welcome /> }
 
   <div class="toast-wrap">
     @for (t of toast.toasts(); track t.id) {

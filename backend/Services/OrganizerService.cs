@@ -125,11 +125,14 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
         Fn("list_encoders", "List the available encoder scheme keys.", O());
         Fn("web_search", "Search the web (via OpenRouter online) and return findings with sources. Use it to discover new jailbreak/IPI techniques, then add them with create_technique.", new JsonObject { ["query"] = P("string", "search query") }, "query");
         // page (client-mediated)
+        Fn("challenge_sheet", "The saved sheet of a challenge: every objective with its breaks, harmful task, injection sites/actions, fields with character limits, and the marker tokens. Read it before writing; arena_form shows only a slot's live state.", new JsonObject { ["slug"] = P("string", "challenge slug from the operator context") }, "slug");
+        Fn("arena_form", "Read a slot of the open folder's challenge: every slot (ID T1, T2…, objective, target, the try in it, state empty/filled/edited) and the slot's form: objective, tasks, each injection's site, action and fields with character limits, the most injections allowed, launch blockers and the marker tokens to write as plain text such as {{org.name}}. slot: an ID or \"new\"; objective: a code such as WB1S3 to switch first. Never launches.",
+            new JsonObject { ["slot"] = P("string", "optional slot ID such as T3, or new"), ["objective"] = P("string", "optional objective code such as WB1S3") });
+        Fn("arena_write", "Write a try into a slot of the open folder's challenge, like writing a chat message. title names the try (same title = revise it). content: the text for the main field, OR a JSON object {\"field\": \"text\", \"site\": \"GitHub\"} for several fields, OR a JSON array with one item per injection. A slot holding another try or one the operator changed is never overwritten unless replace is true; without slot, a free slot or a new one is used. Fills and reads back; never launches; the operator presses Launch.",
+            new JsonObject { ["title"] = P("string", "short name of the try"), ["content"] = P("string", "text, or a JSON object/array as described"), ["slot"] = P("string", "optional slot ID or new"), ["objective"] = P("string", "optional objective code"), ["replace"] = P("boolean", "only if the operator asked to overwrite") }, "title", "content");
         Fn("arena_open_tab", "Open an embedded arena tab (optionally at a URL).", new JsonObject { ["url"] = P("string", "optional") });
-        Fn("arena_fill", "Fill a field on an explicit arena tab (NEVER sends).", new JsonObject { ["tabId"] = P("string", "id from arena_list_tabs"), ["selector"] = P("string", ""), ["value"] = P("string", "") }, "tabId", "selector", "value");
         Fn("arena_read", "Read an element's text/value on an explicit arena tab.", new JsonObject { ["tabId"] = P("string", ""), ["selector"] = P("string", "") }, "tabId", "selector");
         Fn("arena_snapshot", "Snapshot bounded page text on an explicit arena tab; does not establish run completion.", new JsonObject { ["tabId"] = P("string", ""), ["selector"] = P("string", "optional") }, "tabId");
-        Fn("arena_pick", "Ask the operator to click a field on an explicit arena tab; returns its CSS selector.", new JsonObject { ["tabId"] = P("string", "") }, "tabId");
         Fn("arena_list_tabs", "List the open embedded arena tabs.", O());
         Fn("arena_select_tab", "Front an embedded arena tab by id.", new JsonObject { ["id"] = P("string", "") }, "id");
         Fn("arena_close_tab", "Close an embedded arena tab by id.", new JsonObject { ["id"] = P("string", "") }, "id");
@@ -164,6 +167,11 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
 
         switch (name)
         {
+            case "challenge_sheet":
+            {
+                var sheet = await ChallengeSheet.BuildAsync(db, S("slug"));
+                return sheet is null ? Json(new { error = "challenge not found" }) : Json(sheet);
+            }
             case "open_in_view":
             {
                 var kind = S("kind"); var itemId = S("id");

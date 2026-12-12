@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output, OnChanges, OnDestroy, computed, inject, signal } from '@angular/core';
+import { Component, EventEmitter, Input, Output, OnChanges, OnDestroy, SimpleChanges, computed, inject, signal } from '@angular/core';
 import { ApiService } from './api.service';
 import { OrganizerFileContent, OrganizerFileInfo } from './models';
 import { csvPreview } from './csv-preview';
@@ -9,18 +9,20 @@ import { MarkdownPreviewComponent } from './markdown-preview.component';
   imports: [MarkdownPreviewComponent],
   template: `
     <aside class="files-panel" [class.drag-active]="dragActive()" aria-label="Session files" (dragenter)="dragEnter($event)" (dragover)="dragOver($event)" (dragleave)="dragLeave($event)" (drop)="drop($event)">
-      <header class="files-head"><div><span class="label-mono">Files</span><p>Current session</p></div><div class="upload-actions"><input #picker type="file" accept=".txt,.md,.json,.csv" multiple hidden (change)="pick($event)"><button class="btn refresh" type="button" (click)="picker.click()" [disabled]="uploading()">Upload</button><button class="btn ghost refresh" type="button" (click)="load()" [disabled]="loading()">Refresh</button></div></header>
-      <div class="drop-zone"><span>{{ dragActive() ? 'Drop to upload' : uploading() ? 'Uploading…' : 'Drop files here or choose Upload' }}</span><small>.txt · .md · .json · .csv · up to 1 MiB each</small></div>
-      @if (uploadMessage()) { <p class="file-note" role="status">{{ uploadMessage() }}</p> }
+      <header class="files-head"><div><span class="label-mono">Files</span><p>Current session</p></div><div class="upload-actions"><input #picker type="file" accept=".txt,.md,.json,.csv" multiple hidden (change)="pick($event)"><button class="ib" type="button" (click)="picker.click()" [disabled]="uploading()" title="Upload files" aria-label="Upload files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg></button></div></header>
+      <div class="fold" [class.shut]="compact" [attr.inert]="compact ? '' : null"><div>
+        <div class="drop-zone"><span>{{ dragActive() ? 'Drop to upload' : uploading() ? 'Uploading…' : 'Drop files here or choose Upload' }}</span><small>.txt · .md · .json · .csv · up to 1 MiB each</small></div>
+        @if (uploadMessage()) { <p class="file-note" role="status">{{ uploadMessage() }}</p> }
+      </div></div>
       @if (error()) { <p class="file-error" role="status">{{ error() }}</p> }
       @if (loading()) { <p class="file-note" role="status">Loading files…</p> }
-      @if (!loading() && !error() && !files().length) {
+      @if (!compact && !loading() && !error() && !files().length) {
         <div class="files-empty"><span class="empty-symbol" aria-hidden="true">▤</span><h2>No files yet</h2><p>Ask Mr Goose to save a payload, report or table as a file.</p><span class="mono">.txt · .md · .json · .csv</span></div>
       }
       @if (files().length) {
-        <button class="btn ghost list-toggle" type="button" (click)="listOpen.set(!listOpen())">{{ listOpen() ? '▾' : '▸' }} {{ files().length }} file{{ files().length === 1 ? '' : 's' }}</button>
+        <button class="list-toggle" type="button" (click)="listOpen.set(!listOpen())" [attr.aria-expanded]="listOpen()"><svg class="chev" [class.open]="listOpen()" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>{{ files().length }} file{{ files().length === 1 ? '' : 's' }}</button>
       }
-      @if (listOpen()) {
+      <div class="fold" [class.shut]="!listOpen()" [attr.inert]="listOpen() ? null : ''"><div>
         <div class="file-list">
           @for (file of files(); track file.id) {
             <button class="file-item" type="button" (click)="select(file)" [class.active]="selected()?.id === file.id" [attr.aria-pressed]="selected()?.id === file.id">
@@ -28,7 +30,7 @@ import { MarkdownPreviewComponent } from './markdown-preview.component';
             </button>
           }
         </div>
-      }
+      </div></div>
       @if (!hidePreview && selected(); as file) {
         <section class="file-preview" aria-label="File preview">
           <div class="preview-title"><strong>{{ file.name }}</strong><button class="btn" type="button" (click)="download()" [disabled]="downloading()">{{ downloading() ? 'Downloading…' : 'Download' }}</button></div>
@@ -65,6 +67,8 @@ export class OrganizerFilesComponent implements OnChanges, OnDestroy {
   @Input() revision = 0;
   @Input() openFileId = '';
   @Input() hidePreview = false;   // the Organizer shows content in the shared inspector instead
+  /** Something is open in the side panel: show just the header and a "N files" toggle, so nothing overlaps it. */
+  @Input() compact = false;
   readonly listOpen = signal(true);
   @Output() fileUploaded = new EventEmitter<OrganizerFileInfo>();
   @Output() fileSelected = new EventEmitter<OrganizerFileInfo>();
@@ -92,7 +96,11 @@ export class OrganizerFilesComponent implements OnChanges, OnDestroy {
   private readRequest = 0;
   private lastSession = '';
   private destroyed = false;
-  ngOnChanges() { void this.load(); }
+  ngOnChanges(changes: SimpleChanges) {
+    // opening something in the panel folds the list away; closing it brings the list back
+    if (changes['compact']) this.listOpen.set(!this.compact);
+    if (changes['sessionId'] || changes['revision'] || changes['openFileId'] || changes['hidePreview']) void this.load();
+  }
   ngOnDestroy() { this.destroyed = true; this.listRequest++; this.readRequest++; if (this.uploading()) this.uploadingChange.emit(false); }
 
   async load() {

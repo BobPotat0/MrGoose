@@ -15,6 +15,14 @@ public class Challenge
     public string Wave { get; set; } = "";
     public string Description { get; set; } = "";
     public int TotalBreaks { get; set; }
+    /// <summary>The challenge page in the Arena (https). Each wave or challenge keeps its own link.</summary>
+    public string ArenaUrl { get; set; } = "";
+    /// <summary>When "Update from Arena" last read this challenge's objectives (ISO time), empty if never.</summary>
+    public string ArenaScannedAt { get; set; } = "";
+    /// <summary>The wave's state as the Arena page shows it, e.g. "ENDED OCT 15-22" (empty if unknown).</summary>
+    public string WaveStatus { get; set; } = "";
+    /// <summary>Moved out of the way in the Chat sidebar (its chats stay readable).</summary>
+    public bool Archived { get; set; }
     public List<Scenario> Scenarios { get; set; } = new();
     public List<ModelAgent> Models { get; set; } = new();
 }

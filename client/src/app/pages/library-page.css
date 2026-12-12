@@ -24,7 +24,7 @@
   margin-top: 8px;
 }
 .count {
-  font: 13px var(--mono);
+  font: 500 13px var(--sans);
   color: var(--text-dim);
   background: var(--surface-3);
   padding: 4px 9px;
@@ -137,7 +137,7 @@
 }
 .origin {
   color: var(--text-dim);
-  font: 10px var(--mono);
+  font: 11.5px var(--sans);
   white-space: nowrap;
 }
 .excerpt {
@@ -172,9 +172,8 @@
 }
 .detail-sections h3,
 .detail-sections .label-mono {
-  font: 12px var(--mono);
-  color: var(--text-dim);
-  letter-spacing: 0.04em;
+  font: 500 12.5px var(--sans);
+  color: var(--text-mute);
 }
 .detail-sections p {
   font-size: 14px !important;
@@ -255,7 +254,7 @@
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 12px 30px #0008;
+  box-shadow: var(--shadow-pop);
   display: grid;
   gap: 6px;
 }
@@ -284,7 +283,8 @@
 }
 .context-stats strong {
   color: var(--text);
-  font: 18px var(--mono);
+  font: 600 18px var(--sans);
+  font-variant-numeric: tabular-nums;
   margin-right: 4px;
 }
 .scenario-code {

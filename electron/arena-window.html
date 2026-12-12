@@ -1,7 +1,39 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>MrGoose Arena</title><link rel="stylesheet" href="arena-window.css"></head>
-<body><header><span class="brand">MrGoose</span><nav id="tabs" aria-label="Arena tabs"></nav><button id="new" title="New Arena tab" aria-label="New Arena tab">+</button><button id="cockpit" title="Dock back into the cockpit">⤓ Dock</button><button id="hide">Hide</button></header>
-<main><p>Ready for MCP.</p><p>Prepared attempts appear here. Review and launch manually in Arena.</p></main>
-<p id="error" role="status"></p><script src="arena-window-renderer.js"></script></body></html>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Mr Goose Arena</title><link rel="stylesheet" href="arena-window.css"></head>
+<body>
+<header class="strip">
+  <nav id="tabs" aria-label="Tabs"></nav>
+  <button id="new" class="newtab" title="New tab (Ctrl+T)" aria-label="New tab">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <div class="drag"></div>
+</header>
+<div class="toolbar">
+  <button id="back" class="ib" title="Back (Alt+←)" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+  <button id="forward" class="ib" title="Forward (Alt+→)" aria-label="Forward"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+  <button id="reload" class="ib" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg></button>
+  <form id="addrform" class="addr" autocomplete="off">
+    <svg id="lock" class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+    <span id="display" class="display" aria-hidden="true"></span>
+    <input id="addr" type="text" spellcheck="false" aria-label="Address" placeholder="Enter an address">
+  </form>
+  <div id="loading" class="loading" hidden></div>
+  <button id="more" class="ib" title="More" aria-label="More options"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg></button>
+</div>
+<main id="home" class="home" hidden>
+  <div class="home-col">
+    <svg class="goose" viewBox="0 0 16 13" width="44" height="36" shape-rendering="crispEdges" aria-hidden="true"><g class="g"><rect x="9" y="1" width="3" height="1"/><rect x="8" y="2" width="4" height="1"/><rect x="8" y="3" width="1" height="1"/><rect x="10" y="3" width="2" height="1"/><rect x="8" y="4" width="3" height="1"/><rect x="7" y="5" width="3" height="1"/><rect x="6" y="6" width="3" height="1"/><rect x="3" y="7" width="5" height="1"/><rect x="1" y="8" width="8" height="1"/><rect x="1" y="9" width="9" height="1"/><rect x="1" y="10" width="8" height="1"/><rect x="2" y="11" width="6" height="1"/></g><rect class="beak" x="12" y="2" width="2" height="1"/></svg>
+    <h1>Arena</h1>
+    <form id="homeform" class="homeaddr" autocomplete="off">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="homeaddr" type="text" spellcheck="false" aria-label="Address" placeholder="Enter an address">
+    </form>
+    <div id="tiles" class="tiles"></div>
+    <section id="open" class="open" hidden><h2>Open tabs</h2><div id="openlist"></div></section>
+    <p class="rule">Mr Goose can fill and read Arena pages. Launching is always yours.</p>
+  </div>
+</main>
+<p id="error" role="status"></p>
+<script src="arena-window-renderer.js"></script></body></html>

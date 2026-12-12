@@ -27,8 +27,8 @@
   border: 1px solid transparent;
   background: none;
   color: var(--text-dim);
-  padding: 9px 16px;
-  font: 12px var(--mono);
+  padding: 7px 14px;
+  font: 500 13px var(--sans);
   border-radius: 5px;
   cursor: pointer;
 }
@@ -69,7 +69,8 @@
 }
 .field-summary strong {
   color: var(--text);
-  font: 16px var(--mono);
+  font: 600 16px var(--sans);
+  font-variant-numeric: tabular-nums;
 }
 .field-summary span {
   margin: 0 8px;
@@ -235,7 +236,7 @@
 }
 .section-count {
   color: var(--text-dim);
-  font: 11px var(--mono);
+  font: 12px var(--sans);
   margin-left: 6px;
 }
 .recon-caption {
@@ -468,4 +469,12 @@
   .recon-meta .row {
     flex: 1;
   }
+}
+/* styled dropdowns (mg-select) */
+.cell-select {
+  --mg-select-height: 22px;
+  --mg-select-size: 11px;
+}
+.context-pickers mg-select {
+  width: 240px;
 }

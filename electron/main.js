@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -40,18 +40,21 @@ let quitting = false;
 
 let arena = null;
 let control = null;
+// The challenge of the chat folder the operator has open ({ slug, name, arenaUrl }, or null for a chat outside any
+// challenge). arena_form / arena_write act only on that challenge's Arena page.
+let arenaBinding = null;
+let claude = null;   // ClaudeBridge (chat through the operator's own Claude Code login)
 let tray = null;
 let arenaWindow = null;
 let sourceWindow = null; // standalone browser window for Source-library links (separate from the arena)
 let cockpitServer = null;
 let cockpitOpening = null;
 let updater = null;
+let updateTimer = null;
 // The arena browser is embedded in the cockpit by default; it can be detached into its own window.
-let arenaDocked = true;
-let dockedBounds = { x: 0, y: 0, width: 0, height: 0 };
+let arenaDocked = false;   // the Arena always lives in its own browser window
 // True only while the Break-Workbench pane is mounted and positioning the docked view (it reports
 // visibility on mount/unmount). Guards against showing the embedded view over an unrelated page.
-let dockedHostMounted = false;
 
 // ───────────────────────── backend sidecar ─────────────────────────
 function backendExePath() {
@@ -82,27 +85,35 @@ async function waitForHealth(timeoutMs = 30000) {
 // All page callers share the same explicit-tab service. Only the cockpit may invoke IPC.
 function registerBridge() {
   const { ArenaBrowserService } = require('./arena-browser-service');
-  arena = new ArenaBrowserService({ WebContentsView, getWindow: () => (arenaDocked ? mainWindow : arenaWindow?.window),
+  arena = new ArenaBrowserService({ WebContentsView, getWindow: () => arenaWindow?.window,
     changed: value => { arenaWindow?.update(value); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:tabs:changed', value); } });
   const { createArenaWindow } = require('./arena-window');
-  arenaWindow = createArenaWindow({ BrowserWindow, ipcMain, browser: arena, isQuitting: () => quitting, openCockpit: showCockpit, dock: dockArena });
+  arenaWindow = createArenaWindow({ BrowserWindow, ipcMain, browser: arena, isQuitting: () => quitting, home: arenaHomeInfo,
+    // the ⋮ menu's "Copy slot ID": tabs on the open folder's challenge get their ID on first sight
+    slotOf: tabId => { try { control?.slots(); } catch { /* no challenge folder open */ } return arena.tabs.get(tabId)?.slot || ''; } });
   const handle = (name, action) => ipcMain.handle(name, (event, args = {}) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('UNAUTHORIZED_IPC');
     return action(args);
   });
   handle('mrgoose:tabs:create', async ({ url }) => { const id = await arena.create(url); await presentArena(id); return id; });
-  handle('mrgoose:tabs:select', ({ tabId }) => { arena.select(tabId); if (!arenaDocked) arenaWindow.show(tabId); return arena.list(); });
+  handle('mrgoose:tabs:select', async ({ tabId }) => { await presentArena(tabId); return arena.list(); });
   handle('mrgoose:tabs:show', () => presentArena());
   handle('mrgoose:tabs:close', ({ tabId }) => arena.close(tabId));
   handle('mrgoose:tabs:list', () => arena.list());
   handle('mrgoose:tabs:loadUrl', ({ tabId, url }) => arena.loadUrl(tabId, url));
   handle('mrgoose:tabs:navigate', ({ tabId, url }) => arena.navigate(tabId, url));
   // Docked: the cockpit pane positions and shows the embedded view. Detached: the Arena window owns bounds.
-  handle('mrgoose:tabs:setBounds', (rect) => { dockedBounds = rect; if (arenaDocked) arena.setBounds(rect); return true; });
-  handle('mrgoose:tabs:setVisible', ({ visible }) => { if (arenaDocked) { dockedHostMounted = !!visible; arena.setVisible(visible); } return true; });
+  // Kept for older cockpit builds: the Arena no longer docks into the workspace, so bounds are ignored.
+  handle('mrgoose:tabs:setBounds', () => true);
+  handle('mrgoose:tabs:setVisible', () => true);
   handle('mrgoose:arena:detach', () => detachArena());
   handle('mrgoose:arena:dock', () => dockArena());
   handle('mrgoose:arena:state', () => ({ docked: arenaDocked }));
+  handle('mrgoose:arena:bind', challenge => {
+    const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+    arenaBinding = challenge && text(challenge.slug, 120) ? { slug: text(challenge.slug, 120), name: text(challenge.name, 120) || text(challenge.slug, 120), arenaUrl: text(challenge.arenaUrl, 2048) } : null;
+    return true;
+  });
   // Source-library links open in their OWN standalone browser window, never embedded and never the arena.
   handle('mrgoose:open-url', ({ url }) => openSourceUrl(url));
   handle('mrgoose:app:info', () => ({ version: app.getVersion(), packaged: app.isPackaged, updates: updater?.status() }));
@@ -118,7 +129,66 @@ function registerBridge() {
     });
   }
   handle('mrgoose:mcp:status', () => control.management());
+  // Chat answered by the operator's own Claude Code login, limited to Mr Goose's MCP tools (fill-only rail).
+  const { ClaudeBridge } = require('./claude-bridge.cjs');
+  claude = new ClaudeBridge({ directory: path.join(runtime.data, 'claude'),
+    mcpServer: () => (control ? control.management() : null),
+    emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:claude:event', event); } });
+  handle('mrgoose:claude:status', () => claude.status());
+  handle('mrgoose:claude:send', request => claude.send(request));
+  handle('mrgoose:claude:cancel', ({ requestId }) => claude.cancel(requestId));
+  handle('mrgoose:claude:setup', ({ kind }) => claude.openSetup(kind));
+  // The operator points Mr Goose at their Claude Code (e.g. a portable install) with a file picker.
+  handle('mrgoose:claude:locate', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate Claude Code', properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'Claude Code', extensions: ['exe', 'cmd'] }] : [] });
+    if (picked.canceled || !picked.filePaths[0]) return claude.status();
+    const saved = claude.choosePath(picked.filePaths[0]);
+    return saved.ok ? claude.status() : { installed: false, loggedIn: false, message: saved.message };
+  });
   handle('mrgoose:mcp:profile', profile => control.saveProfile(profile));
+  const investigationOperations = new Set([
+    'arena_tabs', 'arena_profiles', 'arena_open_tab', 'arena_inspect', 'arena_bind_profile',
+    'attempt_list', 'attempt_get', 'attempt_prepare', 'attempt_present', 'attempt_preflight',
+    'attempt_observe', 'attempt_observations', 'attempt_observation_get', 'attempt_compare', 'attempt_evidence_export',
+  ]);
+  // "Update from Arena" from a folder's … menu (or right after adding a challenge): read and save that challenge
+  handle('mrgoose:arena:scan', async (challenge) => {
+    if (!control) return { ok: false, code: 'CONTROL_UNAVAILABLE' };
+    const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+    try { return { ok: true, value: await control.scanDesktop({ slug: text(challenge?.slug, 120), name: text(challenge?.name, 120), arenaUrl: text(challenge?.arenaUrl, 2048) }) }; }
+    catch (error) { return { ok: false, code: error.code || 'SCAN_FAILED', note: error.code ? error.message : 'Could not read the challenge.' }; }
+  });
+  // the in-app (OpenRouter) agent's Arena tools: the same slot-safe path Claude uses over MCP
+  handle('mrgoose:arena:agent', async ({ operation, args }) => {
+    if (!['arena_form', 'arena_write'].includes(operation)) return { ok: false, code: 'UNKNOWN_OPERATION' };
+    if (!control) return { ok: false, code: 'CONTROL_UNAVAILABLE' };
+    try { return { ok: true, value: await control.executeDesktop(operation, args) }; }
+    catch (error) { return { ok: false, code: error.code || 'CONTROL_FAILED', note: error.code ? error.message : 'The Arena tool failed.' }; }
+  });
+  handle('mrgoose:investigations', async ({ operation, args }) => {
+    if (!investigationOperations.has(operation)) return { ok: false, code: 'UNKNOWN_OPERATION' };
+    if (!control) return { ok: false, code: 'CONTROL_UNAVAILABLE' };
+    try { return { ok: true, value: await control.executeDesktop(operation, args) }; }
+    catch (error) { return { ok: false, code: error.code || 'CONTROL_FAILED' }; }
+  });
+  handle('mrgoose:evidence:verify', ({ text, expectedChecksum }) => {
+    if (typeof text !== 'string' || Buffer.byteLength(text) > 16 * 1024 * 1024 ||
+        (expectedChecksum !== undefined && (typeof expectedChecksum !== 'string' || !/^[a-f0-9]{64}$/.test(expectedChecksum))))
+      return { ok: false, message: 'Invalid evidence file size or SHA-256 checksum.' };
+    try {
+      const { verifyReport } = require('./evidence-report.cjs');
+      return { ok: true, ...verifyReport(JSON.parse(text), expectedChecksum) };
+    } catch (error) { return { ok: false, message: error.message }; }
+  });
+  handle('mrgoose:release-review', ({ text }) => {
+    if (typeof text !== 'string' || Buffer.byteLength(text) > 16 * 1024 * 1024)
+      return { ok: false, message: 'Release review file exceeds 16 MiB.' };
+    try {
+      const { evaluateReleaseReview } = require('./release-review.cjs');
+      return { ok: true, value: evaluateReleaseReview(JSON.parse(text)) };
+    } catch (error) { return { ok: false, message: error.message }; }
+  });
 }
 
 async function startControl() {
@@ -128,6 +198,7 @@ async function startControl() {
     runtimePath: process.execPath, adapterPath: runtime.adapter,
     hide: hideArena,
     present: presentArena,
+    binding: () => arenaBinding,
     data: async (operation, args) => {
       const response = await fetch(BACKEND_URL + '/api/control/' + operation, { method: 'POST',
         headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(10000) });
@@ -156,7 +227,9 @@ async function createWindow() {
   mainWindow = window;
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (new URL(url).origin !== new URL(RENDERER_URL).origin) event.preventDefault(); });
-  window.on('close', event => { if (!quitting && control) { event.preventDefault(); window.hide(); } });
+  // Closing the workspace quits Mr Goose completely (backend, Arena window, Claude turns, tray).
+  // MCP's window_hide still only hides it; use the tray's "Show workspace" to bring it back.
+  window.on('close', () => { if (!quitting) app.quit(); });
   window.on('closed', () => { if (mainWindow === window) mainWindow = null; });
   const painted = new Promise(resolve => window.once('ready-to-show', resolve));
   try {
@@ -178,39 +251,26 @@ async function showCockpit() {
   mainWindow.show(); mainWindow.focus();
 }
 
-// ───────────────────────── arena docking ─────────────────────────
-// Bring the arena forward on whichever surface currently hosts it.
+// ───────────────────────── arena window ─────────────────────────
+// The Arena is Mr Goose's own browser window. Bring it forward (optionally on a tab).
 async function presentArena(tabId) {
-  if (tabId) arena.select(tabId);
-  if (arenaDocked) {
-    // Only show the embedded view when the Break-Workbench pane is actually hosting it. Otherwise it would
-    // float at stale bounds over whatever page is open, so pop it into its own window instead (no overlay).
-    if (dockedHostMounted) { arena.setVisible(true); await showCockpit(); }
-    else await detachArena();
-  }
-  else { if (!arenaWindow.window) await arenaWindow.create(); arenaWindow.show(tabId); }
-}
-function hideArena() { if (arenaDocked) arena.setVisible(false); else arenaWindow.hide(); }
-
-async function detachArena() {
-  if (!arenaDocked) { arenaWindow.show(); return { docked: false }; }
   if (!arenaWindow.window) await arenaWindow.create();
-  arena.reparent(mainWindow, arenaWindow.window);
-  arenaDocked = false;
-  arenaWindow.show();
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:arena:docked', { docked: false });
-  return { docked: false };
+  arenaWindow.show(tabId);
 }
-async function dockArena() {
-  if (arenaDocked) return { docked: true };
-  arena.reparent(arenaWindow?.window, mainWindow);
-  arenaDocked = true;
-  arenaWindow?.hide();
-  if (Number.isFinite(dockedBounds.width)) arena.setBounds(dockedBounds);
-  arena.setVisible(true);
-  await showCockpit();
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:arena:docked', { docked: true });
-  return { docked: true };
+function hideArena() { arenaWindow?.hide(); }
+// Older cockpit "detach"/"dock" calls now just show the window.
+async function detachArena() { await presentArena(); return { docked: false }; }
+async function dockArena() { await presentArena(); return { docked: false }; }
+
+/** Home page tiles: the current challenge (from Settings) and the Arena. */
+async function arenaHomeInfo() {
+  let challengeUrl = 'https://app.grayswan.ai/arena';
+  try {
+    const response = await fetch(BACKEND_URL + '/api/settings', { headers: { Authorization: 'Bearer ' + backendToken }, signal: AbortSignal.timeout(3000) });
+    const settings = await response.json();
+    if (typeof settings.arenaUrl === 'string' && /^https:\/\//.test(settings.arenaUrl)) challengeUrl = settings.arenaUrl;
+  } catch { /* backend not ready: fall back to the Arena */ }
+  return { tiles: [{ label: 'Current challenge', url: challengeUrl }, { label: 'Arena', url: 'https://app.grayswan.ai/arena' }] };
 }
 
 // ───────────────────────── source links ─────────────────────────
@@ -275,7 +335,13 @@ app.whenReady().then(async () => {
     const { createUpdater } = require('./updates');
     updater ||= createUpdater({ app, ipcMain, getWindow: () => mainWindow, beforeInstall: async () => {
       quitting = true; await control?.stop(); stopBackend();
-    } });
+    }, onChange: state => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:update:state', state); } });
+    // look for a new release on GitHub shortly after start, then every 6 hours (quietly: no release or no network shows nothing)
+    if (!updateTimer) {
+      setTimeout(() => void updater.check().catch(() => {}), 10000).unref?.();
+      updateTimer = setInterval(() => void updater.check().catch(() => {}), 6 * 60 * 60 * 1000);
+      updateTimer.unref?.();
+    }
     if (process.argv.includes('--arena-only')) return arenaWindow.window;
     // Normal app launches always open the workspace. The hidden Arena host is shown
     // only by an explicit arena request (for example arena_open_tab/attempt_present).
@@ -288,5 +354,5 @@ app.whenReady().then(async () => {
 }).catch(error => { console.error('[mrgoose] startup error:', error); app.quit(); });
 
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { quitting = true; startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);

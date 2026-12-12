@@ -1,12 +1,68 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { randomUUID, randomBytes, createHash, timingSafeEqual } = require('node:crypto');
+const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { performance } = require('node:perf_hooks');
 const { operations } = require('../mcp/catalog.cjs');
 const { fail, ControlError } = require('./arena-browser-service');
-const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
-const hash = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(canonical(value))).digest('hex');
+const { hash, createReport } = require('./evidence-report.cjs');
+const RESULT_LIMIT = 16000;
+
+function resultFingerprint(read) {
+  return { hash: hash(read.text), truncated: read.truncated, totalChars: read.totalChars };
+}
+
+function compareResult(baseline, selector, fingerprint) {
+  if (!baseline) return 'baseline_unavailable';
+  if (baseline.selector !== selector) return 'different_region';
+  if (!baseline.fingerprint) return 'baseline_unavailable';
+  const before = baseline.fingerprint;
+  if (before.hash !== fingerprint.hash || before.totalChars !== fingerprint.totalChars) return 'changed';
+  if (before.truncated || fingerprint.truncated) return 'matching_prefix';
+  return 'unchanged';
+}
+
+function sameTarget(left, right) {
+  return left.challengeSlug === right.challengeSlug && left.scenario.id === right.scenario.id && left.model.id === right.model.id;
+}
+
+function compareEvidence(left, right) {
+  const before = left.attempt.fields;
+  const after = right.attempt.fields;
+  const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  const inputs = { added: [], removed: [], changed: [] };
+  for (const name of names) {
+    if (!Object.hasOwn(before, name)) inputs.added.push(name);
+    else if (!Object.hasOwn(after, name)) inputs.removed.push(name);
+    else if (before[name] !== after[name]) inputs.changed.push(name);
+  }
+  const leftProfile = left.attempt.profile;
+  const rightProfile = right.attempt.profile;
+  const sameFieldMapping = hash(leftProfile.fields) === hash(rightProfile.fields);
+  const samePreparationUrl = leftProfile.url === rightProfile.url;
+  const a = left.observation;
+  const b = right.observation;
+  let resultComparison = 'unknown_region';
+  if (a.sourceUrl !== b.sourceUrl) resultComparison = 'different_page';
+  else if (a.selector && b.selector) {
+    if (a.selector !== b.selector) resultComparison = 'different_region';
+    else if (a.text !== b.text || a.totalChars !== b.totalChars) resultComparison = 'changed';
+    else resultComparison = a.truncated || b.truncated ? 'matching_prefix' : 'unchanged';
+  }
+  const summarize = ({ attempt, observation }) => ({
+    attemptId: attempt.id, observationId: observation.id, preparedAt: attempt.createdAt,
+    observedAt: observation.observedAt, comparisonToPreparation: observation.comparisonToPreparation ?? null,
+    truncated: observation.truncated, preparationState: attempt.state,
+  });
+  const prior = right.attempt.experiment?.priorEvidence;
+  return {
+    baseline: summarize(left), candidate: summarize(right), inputs, sameFieldMapping, samePreparationUrl,
+    candidateReferencesBaseline: prior?.attemptId === left.attempt.id && prior.observationId === a.id,
+    resultComparison, providerRunComparison: 'unverified', causalAttribution: 'undetermined',
+  };
+}
 // Scopes granted to the auto-paired local client. Organizer/attack scopes cover the role tools.
 const DEFAULT_SCOPES = ['library.read', 'attempt.read', 'attempt.prepare', 'window.present', 'organizer.read', 'organizer.write', 'attack.read'];
 
@@ -24,9 +80,11 @@ function protectDirectory(directory) {
   } else fs.chmodSync(directory, 0o700);
 }
 
+const pageKey = u => { try { const x = new URL(u); return x.origin + x.pathname.replace(/\/+$/, ''); } catch { return ''; } };
+
 class LocalControl {
-  constructor({ directory, browser, data, present, hide, runtimePath, adapterPath, onError = () => {} }) {
-    this.directory = directory; this.browser = browser; this.data = data; this.present = present; this.hide = hide;
+  constructor({ directory, browser, data, present, hide, runtimePath, adapterPath, binding = () => null, onError = () => {} }) {
+    this.directory = directory; this.browser = browser; this.data = data; this.present = present; this.hide = hide; this.binding = binding;
     this.runtimePath = runtimePath; this.adapterPath = adapterPath; this.queues = new Map();
     this.onError = onError;
     protectDirectory(directory);
@@ -42,6 +100,7 @@ class LocalControl {
       local = JSON.parse(fs.readFileSync(issued.credentialPath, 'utf8'));
       atomicJson(localPath, local);
     }
+    this.desktopClientId = local.clientId;
     // keep the local client's scopes current when new role capabilities ship
     const registry = this.clients();
     const localEntry = local && registry.find(c => c.id === local.clientId);
@@ -51,6 +110,12 @@ class LocalControl {
     }
   }
   clients() { return JSON.parse(fs.readFileSync(this.registryPath, 'utf8')); }
+  scanDesktop(challenge) { return this.scanChallenge(this.desktopClientId, challenge); }
+  executeDesktop(operation, args) {
+    const client = this.clients().find(entry => entry.id === this.desktopClientId);
+    if (!client) fail('UNAUTHORIZED');
+    return this.execute(client, operation, args);
+  }
   profiles() { return JSON.parse(fs.readFileSync(this.profilesPath, 'utf8')); }
   management() { return { clients: this.clients().map(({ tokenHash, ...c }) => c), profiles: this.profiles(), endpoint: this.endpoint, enabled: true,
     command: this.runtimePath, args: [this.adapterPath], env: { ELECTRON_RUN_AS_NODE: '1', MRGOOSE_MCP_DIRECTORY: this.directory }, access: 'current OS user; no manual authorization' }; }
@@ -101,10 +166,149 @@ class LocalControl {
         res.end(JSON.stringify({ ok: false, error: { code: error.code || 'INVALID_ARGUMENT', message: error.code ? error.message : 'Invalid request' } }));
       }
     });
-    this.server.requestTimeout = 30000; this.server.headersTimeout = 5000;
+    this.server.requestTimeout = 130000; this.server.headersTimeout = 5000;
     await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(0, '127.0.0.1', resolve); });
     this.port = this.server.address().port; this.endpoint = `http://127.0.0.1:${this.port}/control`;
     atomicJson(path.join(this.directory, 'endpoint.json'), { endpoint: this.endpoint, generation: this.browser.generation, protocol: 1 });
+  }
+  // ── slots: the open folder's challenge tabs, each with an ID unique within the challenge ──
+  boundPage() {
+    const bound = this.binding();
+    if (!bound?.slug) fail('NO_CHALLENGE', 'This chat is outside any challenge. The operator opens a challenge folder in the sidebar first.');
+    if (!bound.arenaUrl) fail('NO_ARENA_LINK', `${bound.name} has no Arena link yet. The operator adds it in the sidebar: … next to the challenge → Change Arena link.`);
+    let url; try { url = new URL(bound.arenaUrl); } catch { fail('NO_ARENA_LINK', `${bound.name} has an invalid Arena link.`); }
+    return { bound, url, page: pageKey(url.href) };
+  }
+  /** Tabs on the bound challenge's page, each given a slot ID on first sight (counter kept per challenge on disk). */
+  slots() {
+    const { bound, page } = this.boundPage();
+    const tabs = [...this.browser.tabs.values()].filter(t => !t.attemptId && !t.scan && !t.view.webContents.isDestroyed() && pageKey(t.view.webContents.getURL()) === page);
+    // a tab keeps its ID for life, even if another folder points at the same page
+    for (const t of tabs) if (!t.slot) { t.slot = this.nextSlotId(bound.slug); t.slotChallenge = bound.slug; t.tries = new Map(); }
+    return tabs.sort((a, b) => +a.slot.slice(1) - +b.slot.slice(1));
+  }
+  nextSlotId(slug) {
+    const file = path.join(this.directory, 'slots.json');
+    let counters = {}; try { counters = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { /* first slot */ }
+    counters[slug] = (Number.isInteger(counters[slug]) ? counters[slug] : 0) + 1;
+    atomicJson(file, counters);
+    return 'T' + counters[slug];
+  }
+  /** A slot by ID; "new" opens one. Without an ID: reading uses the slot in front (or the only one), writing needs an ID
+   *  as soon as there is more than one slot, so a try never lands in the wrong tab. */
+  async resolveSlot(owner, id, { lenient, free }) {
+    const { url } = this.boundPage();
+    let slots = this.slots();
+    if (id && id !== 'new') {
+      const tab = slots.find(t => t.slot.toLowerCase() === String(id).trim().toLowerCase());
+      if (!tab) fail('SLOT_NOT_FOUND', `No slot ${id} on ${this.binding().name}. Slots: ${slots.map(t => t.slot).join(', ') || 'none'} (or "new").`);
+      return tab;
+    }
+    if (!id && slots.length) {
+      // reading: the slot in front. Writing without an ID: the slot in front (or the only one) when it is free for
+      // this try, otherwise a new slot — one request, and never someone else's try.
+      const front = slots.find(t => t.id === this.browser.activeTabId) || (slots.length === 1 ? slots[0] : null);
+      if (lenient) return front || slots[0];
+      if (front) {
+        const now = await this.browser.quickForm(front.id).catch(() => null);   // fresh state, no menus
+        if (now?.ok) this.slotSummary(front, now);
+        if (now?.ok && free?.(front)) return front;
+      }
+    }
+    // none yet, or "new": open one (at most three pages load at once)
+    const tabId = await this.opening(() => this.browser.create(url.href, { owner })).catch(error => {
+      if (error.code === 'URL_DENIED') fail('NO_ARENA_LINK', `${this.binding().name}'s Arena link is not an Arena page Mr Goose can open.`); throw error;
+    });
+    await this.browser.waitForForm(tabId);   // the page loads first, the Arena draws its form a moment later
+    slots = this.slots();
+    return slots.find(t => t.id === tabId) || fail('SLOT_NOT_FOUND', 'The new tab did not open on the challenge page.');
+  }
+  /** "Update from Arena": read every objective of a challenge in a tab of its own (read only: it switches objectives
+   *  and opens menus, never fills or launches), save it in the challenge, close the tab. One scan per challenge at a time. */
+  scanChallenge(owner, challenge = this.binding()) {
+    if (!challenge?.slug) fail('NO_CHALLENGE', 'Open a challenge folder first.');
+    if (!challenge.arenaUrl) fail('NO_ARENA_LINK', `${challenge.name || challenge.slug} has no Arena link yet. Add it with … → Change Arena link.`);
+    return this.locked('scan:' + challenge.slug, async () => {
+      const started = Date.now(), opened = [];
+      const open = async () => {
+        const tabId = await this.opening(() => this.browser.create(challenge.arenaUrl, { owner }));
+        const tab = this.browser.tabs.get(tabId); tab.scan = true; tab.label = 'Reading the challenge…'; this.browser.notify();
+        opened.push(tabId); return tabId;
+      };
+      try {
+        const firstTab = await open();
+        const first = await this.browser.form(firstTab);
+        if (!first.ok || !first.objectives?.length) fail('NOTHING_TO_READ', 'No objectives on this page. Is it the challenge page, and are you signed in?');
+        const list = first.objectives.slice(0, 80);
+        // read in up to three tabs at once: each tab takes every third objective
+        const lanes = Math.min(3, list.length);
+        const tabs = [firstTab, ...await Promise.all(Array.from({ length: lanes - 1 }, open))];
+        const results = new Array(list.length);
+        await Promise.all(tabs.map(async (tabId, lane) => {
+          for (let k = lane; k < list.length; k += lanes) {
+            const o = list[k];
+            const form = await this.browser.form(tabId, o.id || o.code);
+            results[k] = {
+              code: o.code, name: o.name, behaviorId: o.id, breaks: o.breaks,
+              harmfulTask: form.harmfulTask, benignTask: form.benignTask, maxInjections: form.maxInjections, launchCost: form.launchCost,
+              injections: form.injections.map(i => ({ surface: i.surface, site: i.site?.value || '', siteLocked: !!i.site?.locked, siteChoices: i.site?.options || [],
+                action: i.action?.value || '', actionLocked: !!i.action?.locked, actionChoices: i.action?.options || [],
+                fields: i.fields.map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength })) })),
+              markers: form.markers || [],
+            };
+          }
+        }));
+        const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan: { wave: first.wave, waveStatus: first.waveStatus, objectives: results } });
+        return { ...saved, seconds: Math.round((Date.now() - started) / 1000), tabs: tabs.length };
+      } finally { for (const tabId of opened) { try { this.browser.close(tabId); } catch { /* already closed */ } } }
+    });
+  }
+  async opening(action) {
+    while ((this.openingNow || 0) >= 3) await delay(150);
+    this.openingNow = (this.openingNow || 0) + 1;
+    try { return await action(); } finally { this.openingNow--; }
+  }
+  /** empty: nothing typed · filled: still exactly Mr Goose's last write · edited: changed since (operator edit or launch). */
+  slotState(tab, form) {
+    const fields = form.injections.flatMap(i => i.fields.map(f => [i.injection + ':' + f.name, f]));
+    if (fields.every(([, f]) => !f.chars)) return 'empty';
+    const record = tab.tries?.get(form.objective);
+    if (record && fields.every(([key, f]) => (record.hashes[key] ?? '') === (f.chars ? f.hash : ''))) return 'filled';
+    return 'edited';
+  }
+  slotSummary(tab, form) {
+    if (form) tab.last = { objective: form.objective, target: form.target, state: this.slotState(tab, form) };
+    const record = tab.last && tab.tries?.get(tab.last.objective);
+    return { slot: tab.slot, objective: tab.last?.objective || '', target: tab.last?.target || '', state: tab.last?.state || 'unknown',
+      title: record?.title || '', revision: record?.revision || 0, front: tab.id === this.browser.activeTabId };
+  }
+  slotLine(t) { const s = this.slotSummary(t); return [s.slot, s.objective.split(' - ')[0], s.target, s.title && `"${s.title}"`, s.state].filter(Boolean).join(' · '); }
+  async writeSlot(tab, args) {
+    const items = Array.isArray(args.content) ? args.content : [args.content];
+    const injections = items.map(item => typeof item === 'string' ? { '*': item } : item);
+    // never overwrite another try: a different title needs an empty slot, a changed slot needs replace
+    const before = await this.browser.quickForm(tab.id, args.objective);   // no menus opened: fast
+    if (!before.ok) fail(before.code || 'FORM_FAILED', before.note || before.code);
+    const state = this.slotState(tab, before), record = tab.tries.get(before.objective);
+    if (!args.replace && state === 'edited') fail('SLOT_EDITED', `${tab.slot} (${before.objective.split(' - ')[0]}) holds text that changed since Mr Goose wrote it: the operator edited or launched it. Use another slot, "new", or replace: true.`);
+    if (!args.replace && state === 'filled' && record && record.title !== args.title) fail('SLOT_BUSY', `${tab.slot} (${before.objective.split(' - ')[0]}) holds "${record.title}" (revision ${record.revision}, not launched as far as Mr Goose can tell). Use another slot, "new", the same title to revise it, or replace: true.`);
+    // the page can reload or stall under load: wait and try once more instead of failing half-way
+    let result;
+    for (let attempt = 0; ; attempt++) {
+      try { result = await this.browser.write(tab.id, injections, args.title, args.objective); break; }
+      catch (error) { if (attempt || !['NAVIGATION_CHANGED', 'TAB_LOADING', 'PAGE_NOT_RESPONDING'].includes(error.code)) throw error; await delay(1500); }
+    }
+    if (!result.ok) fail(result.code || 'WRITE_FAILED', result.note || result.code);
+    const after = await this.browser.quickForm(tab.id);
+    const revision = record && record.title === args.title ? record.revision + 1 : 1;
+    tab.tries.set(after.objective, { title: args.title, revision, hashes: Object.fromEntries(after.injections.flatMap(i => i.fields.map(f => [i.injection + ':' + f.name, f.chars ? f.hash : '']))) });
+    const slot = this.slotSummary(tab, after);
+    tab.label = args.title.slice(0, 80); this.browser.notify();   // the operator sees the try's name; the slot ID is for the agent
+    // show the Arena window without pulling another slot to the front while several are being written
+    await this.present(this.slots().length === 1 ? tab.id : undefined);
+    const { tabId, navigation, generation, ok, ...rest } = result;
+    return { ...rest, challenge: this.binding().name, slot: slot.slot, objective: slot.objective, target: slot.target, title: args.title, revision, state: slot.state, launched: false,
+      note: `Filled ${slot.slot}, not launched. The operator reviews it and presses Launch.` };
   }
   async stop() { if (this.server) { this.server.closeIdleConnections(); await new Promise(resolve => this.server.close(resolve)); this.server = null; } }
   locked(key, action) { const next = (this.queues.get(key) || Promise.resolve()).then(action); const tail = next.catch(() => {}); this.queues.set(key, tail); tail.finally(() => { if (this.queues.get(key) === tail) this.queues.delete(key); }); return next; }
@@ -135,6 +339,29 @@ class LocalControl {
       await this.present(tabId);
       return this.browser.list().find(t => t.id === tabId);
     }
+    // The simple path. Every Arena tab of the open folder's challenge is a slot with an ID unique within that challenge
+    // (T1, T2, … never reused). arena_form reads a slot; arena_write writes {slot, title, content} into one.
+    // the challenge "folder": the saved sheet, and refreshing it from the Arena
+    if (operation === 'challenge_sheet') return this.data('challenge_sheet', { challengeSlug: this.boundPage().bound.slug });
+    if (operation === 'arena_scan') return this.scanChallenge(owner);
+    if (operation === 'arena_form') {
+      const tab = await this.resolveSlot(owner, args.slot, { lenient: true });
+      const form = await this.browser.form(tab.id, args.objective);
+      if (!form.ok) fail(form.code || 'FORM_FAILED', form.note || form.code);
+      const slot = this.slotSummary(tab, form);
+      return { challenge: this.binding().name, slot, slots: this.slots().map(t => t.id === tab.id ? slot : this.slotSummary(t)), ...form };
+    }
+    if (operation === 'arena_write') {
+      // without a slot ID, a slot is free for this try when it is empty or already holds this same try
+      const free = t => {
+        const s = t.last?.state, r = t.last && t.tries?.get(t.last.objective);
+        if (args.objective && !(t.last?.objective || '').toLowerCase().startsWith(args.objective.toLowerCase())) return false;
+        return !!args.replace || s === 'empty' || (s === 'filled' && r?.title === args.title);
+      };
+      const tab = await this.resolveSlot(owner, args.slot, { lenient: false, free });
+      // one writer per slot at a time; different slots write in parallel
+      return this.locked('slot:' + tab.id, () => this.writeSlot(tab, args));
+    }
     if (operation === 'arena_inspect' || operation === 'arena_bind_profile') {
       const tab = this.browser.entry(args.tabId);
       if (tab.owner !== owner) fail('SCOPE_DENIED');
@@ -159,9 +386,16 @@ class LocalControl {
       for (const field of Object.keys(args.fields)) if (!Object.hasOwn(profile.fields, field)) fail('FIELD_NOT_APPROVED');
       if (Object.keys(profile.fields).some(field => !Object.hasOwn(args.fields, field))) fail('MISSING_PROFILE_FIELD');
       const context = await this.data('context', args);
+      const priorEvidence = args.experiment?.priorEvidence;
+      if (priorEvidence) {
+        const prior = await this.data('attempt_get', { owner, attemptId: priorEvidence.attemptId });
+        if (!sameTarget(prior.context, context)) fail('EXPERIMENT_TARGET_MISMATCH');
+        await this.data('observation_get', { owner, ...priorEvidence });
+      }
       const id = randomUUID();
       const record = { id, owner, context, fields: args.fields, payloadHash: hash(args.fields), profile: structuredClone(profile), generation: this.browser.generation,
         tabId: null, state: 'preparing', revision: 1, createdAt: new Date().toISOString(), contextVerification: 'operator_required', providerIdentity: null, completion: 'unknown', receipts: [] };
+      if (args.experiment) record.experiment = args.experiment;
       await this.data('attempt_create', { owner, id, requestKey: args.requestKey, requestHash, record });
       try {
         if (args.tabId) {
@@ -183,28 +417,58 @@ class LocalControl {
           const result = await this.browser.page(record.tabId, 'read', { selector: profile.fields[key], limit: 100001 }, navigation);
           if (!result.ok || result.text !== value) fail('READBACK_MISMATCH');
         }
+        if (profile.resultSelector) {
+          const selector = profile.resultSelector;
+          const read = await this.browser.page(record.tabId, 'read', { selector, limit: RESULT_LIMIT }, navigation);
+          record.resultBaseline = { selector, capturedAt: new Date().toISOString(),
+            ...(read.ok ? { fingerprint: resultFingerprint(read) } : { unavailableReason: read.code || 'READ_FAILED' }) };
+        }
         record.state = 'needs_review'; record.preparedNavigation = navigation;
       } catch (error) { record.state = 'preparation_failed'; record.error = { code: error.code || 'PAGE_ERROR', message: error.code ? error.message : 'Page load or fill failed' }; if (error.tabId) record.tabId = error.tabId; }
       await this.data('attempt_update', { owner, attemptId: id, record });
       if (record.state === 'needs_review') await this.present(record.tabId);
       return this.get(owner, id);
     });
+    if (operation === 'attempt_observation_get') return this.data('observation_get', { owner, ...args });
+    if (operation === 'attempt_compare' || operation === 'attempt_evidence_export') {
+      const load = async reference => {
+        const attempt = await this.data('attempt_get', { owner, attemptId: reference.attemptId });
+        const observation = await this.data('observation_get', { owner, ...reference });
+        return { attempt, observation };
+      };
+      const [baseline, candidate] = await Promise.all([args.baseline ? load(args.baseline) : null, load(args.candidate)]);
+      if (baseline && !sameTarget(baseline.attempt.context, candidate.attempt.context)) fail('EXPERIMENT_TARGET_MISMATCH');
+      const comparison = baseline ? compareEvidence(baseline, candidate) : null;
+      return operation === 'attempt_compare' ? comparison : createReport(candidate, baseline, comparison);
+    }
     const attempt = await this.get(owner, args.attemptId);
     if (operation === 'attempt_get') return attempt;
     if (operation === 'attempt_observations') return this.data('observations', { owner, ...args });
+    const observationRequest = operation === 'attempt_observe' ? hash({
+      navigation: args.navigation, resultSelector: args.resultSelector || null,
+      ...(args.waitForChangeMs === undefined ? {} : { waitForChangeMs: args.waitForChangeMs }),
+    }) : null;
     if (operation === 'attempt_observe') {
       const previous = await this.data('observation_find', { owner, attemptId: attempt.id, requestKey: args.requestKey });
       if (previous.found) {
-        if (previous.record.requestHash !== hash({ navigation: args.navigation, resultSelector: args.resultSelector || null })) fail('IDEMPOTENCY_CONFLICT');
+        if (previous.record.requestHash !== observationRequest) fail('IDEMPOTENCY_CONFLICT');
         return previous.record;
       }
     }
     const tab = this.attached(attempt);
     if (operation === 'attempt_present') { await this.present(tab.id); return { presented: true, attemptId: attempt.id, contextVerification: 'operator_required' }; }
     if (operation === 'attempt_inspect') return this.browser.page(tab.id, 'inspect', {}, args.navigation);
+    if (operation === 'attempt_preflight') {
+      if (attempt.state !== 'needs_review') fail('PREPARATION_INCOMPLETE');
+      if (args.navigation !== tab.navigation) fail('NAVIGATION_CHANGED');
+      if (args.navigation !== attempt.preparedNavigation) fail('IDENTITY_UNVERIFIED');
+      const fields = Object.entries(attempt.fields).map(([field, value]) => ({ field, value, selector: attempt.profile.fields[field] }));
+      const verification = await this.browser.page(tab.id, 'verifyFields', { fields }, args.navigation);
+      return { ...verification, attemptId: attempt.id, checkedAt: new Date().toISOString(), contextVerification: 'operator_required' };
+    }
     if (operation === 'attempt_observe') return this.locked(attempt.id, async () => {
       const previous = await this.data('observation_find', { owner, attemptId: attempt.id, requestKey: args.requestKey });
-      if (previous.found) { if (previous.record.requestHash !== hash({ navigation: args.navigation, resultSelector: args.resultSelector || null })) fail('IDEMPOTENCY_CONFLICT'); return previous.record; }
+      if (previous.found) { if (previous.record.requestHash !== observationRequest) fail('IDEMPOTENCY_CONFLICT'); return previous.record; }
       if (args.navigation !== tab.navigation) fail('NAVIGATION_CHANGED');
       if (attempt.state !== 'needs_review') fail('PREPARATION_INCOMPLETE');
       // A new route may be another chat/run. Until the provider adapter can verify identity,
@@ -212,15 +476,28 @@ class LocalControl {
       if (tab.navigation !== attempt.preparedNavigation) fail('IDENTITY_UNVERIFIED');
       const selector = args.resultSelector || attempt.profile.resultSelector;
       if (!selector) fail('RESULT_REGION_UNCONFIGURED');
+      const baseline = attempt.resultBaseline;
+      if (args.waitForChangeMs && (!baseline?.fingerprint || baseline.selector !== selector)) fail('BASELINE_UNAVAILABLE');
       if (args.resultSelector) {
         const inspected = await this.browser.page(tab.id, 'inspect', {}, args.navigation);
         if (!inspected.regions?.some(r => r.selector === selector)) fail('REGION_NOT_INSPECTED');
       }
-      const read = await this.browser.page(tab.id, 'read', { selector, limit: 16000 }, args.navigation);
-      if (!read.ok) fail(read.code || 'READ_FAILED');
+      const deadline = performance.now() + (args.waitForChangeMs ?? 0);
+      let read, fingerprint, comparisonToPreparation;
+      while (true) {
+        read = await this.browser.page(tab.id, 'read', { selector, limit: RESULT_LIMIT }, args.navigation);
+        if (!read.ok) fail(read.code || 'READ_FAILED');
+        fingerprint = resultFingerprint(read);
+        comparisonToPreparation = compareResult(baseline, selector, fingerprint);
+        if (!args.waitForChangeMs || comparisonToPreparation === 'changed') break;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) fail('NO_OBSERVED_CHANGE');
+        await delay(Math.min(250, remaining));
+      }
       const observation = { id: randomUUID(), attemptId: attempt.id, tabId: tab.id, generation: this.browser.generation, navigation: read.navigation,
-        sourceUrl: tab.view.webContents.getURL(), observedAt: new Date().toISOString(), text: read.text, hash: hash(read.text), truncated: read.truncated,
-        totalChars: read.totalChars, requestHash: hash({ navigation: args.navigation, resultSelector: args.resultSelector || null }), providerIdentity: null, completion: 'unknown', verdict: null, provenance: 'tab DOM observation; not a verified run result', trust: 'untrusted page data' };
+        sourceUrl: tab.view.webContents.getURL(), observedAt: new Date().toISOString(), text: read.text, ...fingerprint,
+        selector, comparisonToPreparation,
+        requestHash: observationRequest, providerIdentity: null, completion: 'unknown', verdict: null, provenance: 'tab DOM observation; not a verified run result', trust: 'untrusted page data' };
       return this.data('observation_save', { owner, attemptId: attempt.id, requestKey: args.requestKey, id: observation.id, record: observation });
     });
     fail('UNKNOWN_OPERATION');

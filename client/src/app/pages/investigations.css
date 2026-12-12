@@ -1,0 +1,26 @@
+.investigations-page { max-width: 1440px; margin: auto; }
+.inv-workspace { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.5fr); gap: 14px; align-items: start; }
+.inv-panel { padding: 16px; border: 1px solid var(--line, #34343a); border-radius: 8px; background: var(--panel, #151519); min-width: 0; }
+.inv-panel h2, .inv-panel h3 { margin: 0 0 10px; }
+.inv-toolbar, .inv-title, .inv-baseline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.inv-title { justify-content: space-between; margin-top: 0; }
+.inv-baseline, .inv-capture, .inv-binding { padding: 12px; border: 1px solid var(--line, #34343a); border-radius: 6px; margin: 12px 0; }
+.inv-state, .inv-muted { color: var(--muted, #aaa); overflow-wrap: anywhere; }
+.inv-error { color: #ff9d98; overflow-wrap: anywhere; }
+.inv-row { display: grid; gap: 4px; width: 100%; margin-bottom: 5px; text-align: left; padding: 9px; background: transparent; color: inherit; border: 1px solid var(--line, #34343a); border-radius: 5px; cursor: pointer; }
+.inv-row span { font-size: .85em; color: var(--muted, #aaa); }
+.inv-row.selected { border-color: var(--lime); }
+fieldset { display: grid; gap: 12px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.inv-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; }
+label { display: grid; gap: 4px; min-width: 0; }
+.input { width: 100%; }
+textarea { resize: vertical; }
+details { padding: 8px 0; }
+summary { cursor: pointer; }
+pre { padding: 10px; background: var(--bg); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 25rem; overflow: auto; }
+code { overflow-wrap: anywhere; }
+.inv-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; }
+.inv-facts dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inv-facts dt { color: var(--muted, #aaa); }
+@media (max-width: 900px) { .inv-workspace { grid-template-columns: 1fr; } }
+.inv-readonly { display: flex; align-items: center; min-height: 36px; color: var(--text); background: var(--surface-2); cursor: default; }

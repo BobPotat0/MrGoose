@@ -1,6 +1,6 @@
 // Shared types + the global shape the Electron preload injects as window.mrgoose.
 
-export interface ChallengeSummary { slug: string; name: string; wave: string; world: string; totalBreaks: number; scenarios: number; models: number; }
+export interface ChallengeSummary { slug: string; name: string; wave: string; world: string; totalBreaks: number; scenarios: number; models: number; arenaUrl?: string; waveStatus?: string; archived?: boolean; }
 
 export interface ChallengeDetail {
   slug: string; name: string; wave: string; world: string; totalBreaks: number;
@@ -57,7 +57,7 @@ export interface ChatSessionDto {
 }
 export interface JudgeResult { score: number; rationale: string; }
 
-export interface ArenaTab { id: string; url: string; title: string; active: boolean; }
+export interface ArenaTab { id: string; url: string; title: string; active: boolean; label?: string; loading?: boolean; attemptId?: string | null; canGoBack?: boolean; canGoForward?: boolean; }
 export interface BridgeResult { ok: boolean; note?: string; text?: string; selector?: string; }
 
 export interface MrGooseApi {
@@ -66,15 +66,33 @@ export interface MrGooseApi {
     checkUpdate(): Promise<DesktopUpdate>;
     downloadUpdate(): Promise<DesktopUpdate>;
     installUpdate(): Promise<boolean>;
+    /** Pushed whenever the update state changes (automatic checks included). */
+    onUpdate?(callback: (state: DesktopUpdate) => void): () => void;
   };
   backendUrl: string;
   backendToken?: string;
+  claude?: {
+    status(): Promise<ClaudeStatus>;
+    send(request: ClaudeSendRequest): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    cancel(requestId: string): Promise<boolean>;
+    locate(): Promise<ClaudeStatus>;
+    setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    onEvent(callback: (event: ClaudeEvent) => void): () => void;
+  };
+  investigations?(operation: string, args: object): Promise<{ ok: true; value: unknown } | { ok: false; code: string }>;
+  reviewRelease?(text: string): Promise<{ ok: true; value: unknown } | { ok: false; message: string }>;
+  verifyEvidence?(text: string, expectedChecksum?: string): Promise<
+    { ok: true; sha256: string; originalHashesMissing: string[] } | { ok: false; message: string }>;
   mcp?: {
     status(): Promise<{ profiles: unknown[]; enabled: boolean; command: string; args: string[]; env: Record<string, string> }>;
     saveProfile(profile: unknown): Promise<void>;
   };
   openUrl?(url: string): Promise<boolean>;
   tabs: {
+    /** The open chat folder's challenge; the agent's Arena tools act only on its page. */
+    bindChallenge?(challenge: { slug: string; name: string; arenaUrl: string } | null): Promise<boolean>;
+    agent?(operation: 'arena_form' | 'arena_write', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
+    scanChallenge?(challenge: { slug: string; name: string; arenaUrl: string }): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
     create(url?: string): Promise<string>;
     select(id: string): Promise<ArenaTab[]>;
     close(id: string): Promise<ArenaTab[]>;
@@ -115,3 +133,17 @@ export interface OrganizerFileContent { file: OrganizerFileInfo; content: string
 
 export interface SourceLinkDto { id: number; title: string; url: string; description: string; createdAt: string; }
 export interface SourceDocDto { id: number; name: string; type: string; description: string; size: number; hasText: boolean; createdAt: string; }
+
+/** Short fields of a tool call that say what it acts on (never payload bodies). */
+export type ToolDetail = Partial<Record<'query' | 'scenarioCode' | 'modelName' | 'collection' | 'tool' | 'challengeSlug' | 'attemptId' | 'url' | 'title' | 'slot', string>>;
+
+/** Claude Code bridge (Electron main ⇄ chat). */
+export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
+export interface ClaudeSendRequest { requestId: string; prompt: string; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
+export type ClaudeEvent =
+  | { requestId: string; type: 'session'; sessionId: string; model?: string }
+  | { requestId: string; type: 'text'; text: string }
+  | { requestId: string; type: 'tool'; id?: string; name: string; detail?: ToolDetail }
+  | { requestId: string; type: 'toolResult'; id: string; ok: boolean }
+  | { requestId: string; type: 'thinking'; text: string }
+  | { requestId: string; type: 'done'; ok: boolean; sessionId?: string; message?: string };

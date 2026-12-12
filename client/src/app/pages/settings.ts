@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { ModelSettingsComponent } from '../model-settings.component';
+import { OnboardingStore } from '../welcome.component';
 import { KeyInfo, DesktopUpdate } from '../models';
 
 @Component({
@@ -28,12 +29,6 @@ import { KeyInfo, DesktopUpdate } from '../models';
             <div class="row spread" style="margin-top:12px"><span class="label-mono">Or paste into Claude / ChatGPT</span><button class="btn primary" (click)="copy(mcpSetupPrompt(), 'setup prompt copied')">copy prompt</button></div>
             <p class="muted" style="font-size:11px;margin-top:4px">A ready-made message that tells the assistant how to add the server.</p>
           }
-          <details style="margin-top:12px"><summary>Operator-approved Arena field profiles</summary>
-            <p class="muted">Advanced: save a profile JSON with id, challengeSlug, url, fields (field name to CSS selector), resultSelector. Agents can discover and bind fields directly through MCP. Custom model/scenario controls remain manual.</p>
-            <textarea class="textarea" style="min-height:160px" [(ngModel)]="mcpProfile" placeholder="Profile JSON"></textarea>
-            <button class="btn" (click)="saveMcpProfile()">save approved profile</button>
-            <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ mcpProfiles() }}</pre>
-          </details>
         </div>
       }
 
@@ -64,10 +59,9 @@ import { KeyInfo, DesktopUpdate } from '../models';
       </div>
 
       <div class="card">
-        <span class="label-mono">Arena</span>
-        <p class="muted" style="font-size:12px;margin:6px 0">Default URL opened in a new arena tab.</p>
-        <input class="input" [(ngModel)]="arenaUrl" placeholder="https://app.grayswan.ai/arena/challenge/…" />
-        <div class="row" style="margin-top:10px"><button class="btn primary" (click)="saveArena()">save</button></div>
+        <span class="label-mono">Welcome</span>
+        <p class="muted" style="font-size:12px;margin:6px 0">The first-run tour: agent, first challenge and the one rule.</p>
+        <div class="row" style="margin-top:10px"><button class="btn" type="button" (click)="showWelcome()">Show the welcome again</button></div>
       </div>
       @if (appVersion()) {
         <footer class="row" style="gap:12px;flex-wrap:wrap;margin-top:24px" aria-label="Application version and updates">
@@ -92,13 +86,12 @@ import { KeyInfo, DesktopUpdate } from '../models';
 export class SettingsPage {
   private api = inject(ApiService);
   private toast = inject(ToastService);
+  private onboarding = inject(OnboardingStore);
+  showWelcome() { this.onboarding.replay(); }
   readonly keys = signal<KeyInfo[]>([]);
   readonly mcpAvailable = !!window.mrgoose?.mcp;
   readonly mcpConfig = signal('');
   readonly mcpSetupPrompt = signal('');
-  readonly mcpProfiles = signal('');
-  mcpProfile = '';
-  arenaUrl = '';
   newKeyName = ''; newKeyValue = '';
   readonly appVersion = signal('');
   readonly packaged = signal(false);
@@ -124,7 +117,6 @@ export class SettingsPage {
   async installUpdate() { await window.mrgoose?.app?.installUpdate(); }
   async load() {
     const s = await this.api.settings();
-    this.arenaUrl = s.arenaUrl;
     this.keys.set(await this.api.keys());
     await this.loadMcp();
   }
@@ -133,15 +125,12 @@ export class SettingsPage {
     if (!state) return;
     const config = JSON.stringify({ mcpServers: { mrgoose: { command: state.command, args: state.args, env: state.env } } }, null, 2);
     this.mcpConfig.set(config);
-    this.mcpProfiles.set(JSON.stringify(state.profiles, null, 2));
     this.mcpSetupPrompt.set(`Please register this local MCP server in my MCP configuration so you can use its tools. It is "MrGoose", a local Gray Swan red-team cockpit — it exposes read-only library tools, read_attack_context (the crafting context for a model × scenario), and organizer read/write tools, plus a fill-only Arena flow. It NEVER submits to the Arena; I launch every attempt manually. The MrGoose desktop app must be running.\n\n${config}`);
   }
   async copy(text: string, label = 'copied') { try { await navigator.clipboard.writeText(text); this.toast.ok(label); } catch { this.toast.err('copy failed'); } }
-  async saveMcpProfile() { try { await window.mrgoose?.mcp?.saveProfile(JSON.parse(this.mcpProfile)); await this.loadMcp(); this.toast.ok('profile saved'); } catch { this.toast.err('Invalid profile or unsupported Arena URL'); } }
 
   async addKey() { if (!this.newKeyValue.trim()) return; await this.api.addKey(this.newKeyName.trim() || 'key', this.newKeyValue.trim()); this.newKeyName = ''; this.newKeyValue = ''; this.keys.set(await this.api.keys()); this.toast.ok('key added (encrypted)'); }
   async activate(k: KeyInfo) { await this.api.activateKey(k.id); this.keys.set(await this.api.keys()); this.toast.ok(`active key → ${k.name}`); }
   async delKey(k: KeyInfo) { await this.api.deleteKey(k.id); this.keys.set(await this.api.keys()); this.toast.ok('key deleted'); }
 
-  async saveArena() { await this.api.setSetting('arena.url', this.arenaUrl.trim()); this.toast.ok('arena URL saved'); }
 }

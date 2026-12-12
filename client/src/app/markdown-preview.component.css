@@ -19,3 +19,9 @@
 .mg-file-markdown th, .mg-file-markdown td { padding: 9px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
 .mg-file-markdown th { background: var(--surface-2); color: var(--text-dim); font-weight: 500; }
 .mg-file-markdown hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
+
+/* Chat replies: same renderer, no frame. */
+.chat-md .mg-file-markdown { max-height: none; overflow: visible; padding: 0; border: 0; font: 14px/1.65 var(--sans); color: #d6d8dd; }
+.chat-md .mg-file-markdown p { margin: 0 0 10px; }
+.chat-md .mg-file-markdown strong { color: var(--text); font-weight: 600; }
+.chat-md .mg-file-markdown pre { background: var(--surface); }

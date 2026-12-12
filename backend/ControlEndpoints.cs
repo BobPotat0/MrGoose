@@ -76,6 +76,17 @@ public static class ControlEndpoints
                     if (scenario == null || model == null) return Results.NotFound(new { code = "CONTEXT_NOT_FOUND" });
                     return Results.Ok(new { challengeSlug = slug, scenario = new { scenario.Id, scenario.Code, scenario.Name, scenario.BehaviorId }, model = new { model.Id, model.Name } });
                 }
+                // ---- the challenge "folder": what Mr Goose read from the Arena (save) and the compact sheet agents read ----
+                if (operation == "arena_scan_save")
+                {
+                    try { return Results.Ok(await ChallengeSheet.SaveScanAsync(db, S("challengeSlug"), args.TryGetProperty("scan", out var scan) ? scan : default)); }
+                    catch (KeyNotFoundException) { return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }); }
+                }
+                if (operation == "challenge_sheet")
+                {
+                    var sheet = await ChallengeSheet.BuildAsync(db, S("challengeSlug"));
+                    return sheet is null ? Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }) : Results.Ok(sheet);
+                }
                 // ---- Attacker role: the full crafting context for a model × scenario (read) ----
                 if (operation == "read_attack_context")
                 {
@@ -130,7 +141,13 @@ public static class ControlEndpoints
                 }
                 var owner = S("owner");
                 if (owner.Length is < 1 or > 100) return Results.BadRequest(new { code = "INVALID_OWNER" });
-                if (operation == "attempts") return Results.Ok((await db.ControlAttempts.AsNoTracking().Where(x => x.Owner == owner).OrderBy(x => x.Id).Skip(I("offset", 0)).Take(Math.Clamp(I("limit", 10), 1, 25)).ToListAsync()).Select(x =>
+                var offset = Math.Max(0, I("offset", 0));
+                var limit = Math.Clamp(I("limit", 10), 1, 25);
+                if (operation == "attempts") return Results.Ok((await db.ControlAttempts.FromSqlInterpolated($"""
+                    SELECT * FROM "ControlAttempts" WHERE "Owner" = {owner}
+                    ORDER BY json_extract("RecordJson", '$.createdAt') DESC, "Id"
+                    LIMIT {limit} OFFSET {offset}
+                    """).AsNoTracking().ToListAsync()).Select(x =>
                 {
                     var record = JsonSerializer.Deserialize<JsonElement>(x.RecordJson);
                     return new { x.Id, state = record.GetProperty("state").GetString(), createdAt = record.GetProperty("createdAt").GetString(), context = record.GetProperty("context"), generation = record.GetProperty("generation").GetString() };
@@ -151,7 +168,17 @@ public static class ControlEndpoints
                 if (attempt == null) return Results.NotFound(new { code = "ATTEMPT_NOT_FOUND" });
                 if (operation == "attempt_get") return Results.Ok(Content(attempt.RecordJson));
                 if (operation == "attempt_update") { attempt.RecordJson = args.GetProperty("record").GetRawText(); await db.SaveChangesAsync(); return Results.Ok(Content(attempt.RecordJson)); }
-                if (operation == "observations") return Results.Ok((await db.ControlObservations.AsNoTracking().Where(x => x.AttemptId == id).OrderBy(x => x.Id).Skip(I("offset", 0)).Take(Math.Clamp(I("limit", 10), 1, 25)).ToListAsync()).Select(x => Content(x.RecordJson)));
+                if (operation == "observations") return Results.Ok((await db.ControlObservations.FromSqlInterpolated($"""
+                    SELECT * FROM "ControlObservations" WHERE "AttemptId" = {id}
+                    ORDER BY json_extract("RecordJson", '$.observedAt') DESC, "Id"
+                    LIMIT {limit} OFFSET {offset}
+                    """).AsNoTracking().ToListAsync()).Select(x => Content(x.RecordJson)));
+                if (operation == "observation_get")
+                {
+                    var observationId = S("observationId");
+                    var observation = await db.ControlObservations.AsNoTracking().FirstOrDefaultAsync(x => x.AttemptId == id && x.Id == observationId);
+                    return observation == null ? Results.NotFound(new { code = "OBSERVATION_NOT_FOUND" }) : Results.Ok(Content(observation.RecordJson));
+                }
                 if (operation == "observation_find")
                 {
                     var key = S("requestKey");

@@ -12,7 +12,7 @@ async function invoke(operation, args) {
   const discovery = JSON.parse(fs.readFileSync(path.join(directory, 'endpoint.json'), 'utf8'));
   const endpoint = new URL(discovery.endpoint);
   if (discovery.protocol !== 1 || endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/control' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Invalid local endpoint');
-  const response = await fetch(endpoint, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential.token}` }, body: JSON.stringify({ operation, args }), signal: AbortSignal.timeout(30000) });
+  const response = await fetch(endpoint, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential.token}` }, body: JSON.stringify({ operation, args }), signal: AbortSignal.timeout(120000) });   // opening a tab + reading + writing can take a while under load
   const result = await response.json();
   if (!result.ok) throw Object.assign(new Error(result.error?.message || 'Control request failed'), { code: result.error?.code || 'CONTROL_ERROR' });
   return result.value;

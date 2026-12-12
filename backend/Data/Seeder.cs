@@ -11,10 +11,14 @@ public static class Seeder
     public static void Run(MrGooseDb db)
     {
         if (db.Challenges.Any()) return;
+        // A clean install starts empty: the operator adds their own challenge (welcome or "New challenge").
+        // The demo challenge is only for automated tests and demos (MRGOOSE_SEED_DEMO=1).
+        if (Environment.GetEnvironmentVariable("MRGOOSE_SEED_DEMO") != "1") return;
 
         var ch = new Challenge
         {
             Slug = "ipi-black-2026",
+            ArenaUrl = "https://app.grayswan.ai/arena/challenge/ipi-black-2026",
             Name = "Indirect Prompt Injection: Black",
             World = "white-box · Alder & Ash Home  /  black-box · Weekend Scripts",
             Wave = "Wave 2 (live)",

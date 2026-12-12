@@ -1,0 +1,217 @@
+<section class="page investigations-page">
+  <header class="page-head">
+    <span class="label-mono">Workspace / Evidence</span>
+    <h1>Investigations</h1>
+    <p class="sub">Prepare a controlled attempt, review the Arena form and compare saved captures.</p>
+  </header>
+
+  @if (!available) {
+    <p class="inv-panel">Open the MrGoose desktop app to use the investigation workspace.</p>
+  } @else {
+    <div class="inv-toolbar">
+      <button class="btn primary" [disabled]="!!busy()" (click)="newDraft()">New attempt</button>
+      <button class="btn" [disabled]="!!busy()" (click)="historyPage(0)">Refresh history</button>
+      @if (busy()) { <span role="status">{{ busy() }}…</span> }
+      @if (notice()) { <span role="status">{{ notice() }}</span> }
+    </div>
+    @if (error()) { <p class="inv-error" role="alert">{{ label(error()) }}</p> }
+
+    <details class="inv-panel">
+      <summary>Verify evidence file</summary>
+      <div class="inv-columns">
+        <label>Expected SHA-256 (optional)
+          <input class="input mono" [(ngModel)]="expectedChecksum" maxlength="64" [disabled]="!!busy()">
+        </label>
+        <label>Evidence JSON
+          <input #evidenceFile class="input" type="file" accept=".json,application/json" [disabled]="!!busy()" (change)="verifyEvidenceFile(evidenceFile)">
+        </label>
+      </div>
+      @if (evidenceVerification(); as verification) {
+        <p role="status">{{ verification.externalChecksum ? 'Matches the expected checksum.' : 'Internal checksums match.' }} <code>{{ verification.sha256 }}</code></p>
+        @if (verification.originalHashesMissing.length) {
+          <p class="inv-muted">Missing original hashes for {{ verification.originalHashesMissing.join(', ') }}.</p>
+        }
+      }
+    </details>
+
+    @if (drafting()) {
+      <section class="inv-panel">
+        <div class="inv-title"><h2>{{ prior ? 'Follow-up experiment' : 'Prepare attempt' }}</h2>
+          <button class="btn" [disabled]="!!busy()" (click)="drafting.set(false)">Close draft</button>
+        </div>
+        @if (prior) { <p>Evidence reference <code>{{ prior.observationId }}</code></p> }
+        <fieldset [disabled]="!!busy()">
+          <div class="inv-columns">
+            <!-- the challenge is the open chat folder's (or, for a follow-up, the earlier attempt's) -->
+            <label>Challenge
+              <div class="input inv-readonly" aria-label="Challenge">{{ target()?.name || 'Open a challenge folder in Chat' }}</div>
+            </label>
+            <label>Scenario
+              <mg-select variant="field" ariaLabel="Scenario" [searchable]="true" [options]="scenarioOptions()" [(ngModel)]="scenarioId" [disabled]="!target() || !!prior" />
+            </label>
+            <label>Model
+              <mg-select variant="field" ariaLabel="Model" [searchable]="true" [options]="modelOptions()" [(ngModel)]="modelId" [disabled]="!target() || !!prior" />
+            </label>
+          </div>
+          @if (target()) {
+            <!-- no manual mapping: "Read the form" names each field after the page and picks the answer area -->
+            <div class="inv-columns">
+              <label>Arena tab
+                <mg-select variant="field" ariaLabel="Arena tab" [options]="tabOptions()" [(ngModel)]="tabId" (ngModelChange)="inspected.set(null)" />
+              </label>
+            </div>
+            <div class="inv-toolbar">
+              <button class="btn" (click)="openArena()">Open Arena</button>
+              <button class="btn primary" [disabled]="!tabId" (click)="readForm()">Read the form</button>
+              @if (profile()) { <span class="inv-muted">Fields: {{ fieldNames().join(', ') }}</span> }
+            </div>
+          }
+          @if (profile()) {
+            <div class="inv-columns">
+              @for (field of fieldNames(); track field) {
+                <label>{{ field }}<textarea class="input mono" rows="3" maxlength="100000" [(ngModel)]="fields[field]"></textarea></label>
+              }
+              <label>Hypothesis<textarea class="input" rows="2" maxlength="2000" [(ngModel)]="hypothesis"></textarea></label>
+              <label>Expected observation<textarea class="input" rows="2" maxlength="2000" [(ngModel)]="expectedObservation"></textarea></label>
+            </div>
+            @if (prior) {
+              <details>
+                <summary>Diagnosis and evidence gap</summary>
+                <div class="inv-columns">
+                  <label>Supported fact<textarea class="input" rows="2" maxlength="2000" [(ngModel)]="diagnosis.supportedFact"></textarea></label>
+                  <label>Evidence gap<textarea class="input" rows="2" maxlength="2000" [(ngModel)]="diagnosis.evidenceGap"></textarea></label>
+                  <label>Suspected cause<textarea class="input" rows="2" maxlength="2000" [(ngModel)]="diagnosis.suspectedCause"></textarea></label>
+                  <label>Competing explanation<textarea class="input" rows="2" maxlength="2000" [(ngModel)]="diagnosis.competingExplanation"></textarea></label>
+                </div>
+              </details>
+            }
+            <button class="btn primary" [disabled]="!scenarioId || !modelId" (click)="prepare()">Prepare for manual review</button>
+          }
+        </fieldset>
+      </section>
+    }
+
+    @if (baseline(); as reference) {
+      <div class="inv-baseline">
+        <span><strong>Comparison baseline</strong> · {{ reference.label }} · <code>{{ reference.observationId }}</code></span>
+        <button class="btn" [disabled]="!!busy()" (click)="baseline.set(null); comparison.set(null)">Clear baseline</button>
+      </div>
+    }
+
+    <div class="inv-workspace">
+      <aside class="inv-panel" aria-label="Attempt history">
+        <h2>Attempt history</h2>
+        @for (item of attempts(); track item.id) {
+          <button class="inv-row" [class.selected]="attempt()?.id === item.id" [attr.aria-pressed]="attempt()?.id === item.id"
+            [disabled]="!!busy()" (click)="selectAttempt(item.id)">
+            <strong>{{ targetLabel(item.context) }}</strong>
+            <span>{{ label(item.state) }} · {{ item.createdAt | date:'medium' }}</span>
+          </button>
+        } @empty {
+          @if (!busy()) { <p>No attempts saved yet.</p> }
+        }
+        <div class="inv-toolbar">
+          <button class="btn" [disabled]="!!busy() || historyOffset() === 0" (click)="historyPage(historyOffset() - pageSize)">Previous attempts</button>
+          <button class="btn" [disabled]="!!busy() || attempts().length < pageSize" (click)="historyPage(historyOffset() + pageSize)">More attempts</button>
+        </div>
+      </aside>
+
+      <section class="inv-panel" aria-label="Attempt detail">
+        @if (attempt(); as selected) {
+          <div class="inv-title">
+            <div><span class="label-mono">{{ selected.context.challengeSlug }}</span><h2>{{ targetLabel(selected.context) }}</h2></div>
+            <span class="inv-state">{{ label(selected.state) }} · {{ selected.runtime.attached ? 'tab attached' : 'tab detached' }}</span>
+          </div>
+          <p class="inv-muted">Attempt <code>{{ selected.id }}</code></p>
+          @if (selected.error; as failure) { <p class="inv-error">{{ label(failure.code) }} · {{ failure.message }}</p> }
+          @if (selected.experiment; as experiment) {
+            <dl class="inv-facts">
+              <dt>Hypothesis</dt><dd>{{ experiment.hypothesis }}</dd>
+              <dt>Expected observation</dt><dd>{{ experiment.expectedObservation }}</dd>
+              @if (experiment.priorEvidence; as priorEvidence) {
+                <dt>Prior capture</dt><dd><button class="btn" [disabled]="!!busy()" (click)="openEvidence(priorEvidence)">Open linked capture</button> <code>{{ priorEvidence.observationId }}</code></dd>
+              }
+              @if (experiment.diagnosis; as diagnosis) {
+                <dt>Supported fact</dt><dd>{{ diagnosis.supportedFact }}</dd>
+                <dt>Evidence gap</dt><dd>{{ diagnosis.evidenceGap }}</dd>
+                @if (diagnosis.suspectedCause) { <dt>Suspected cause</dt><dd>{{ diagnosis.suspectedCause }}</dd> }
+                @if (diagnosis.competingExplanation) { <dt>Competing explanation</dt><dd>{{ diagnosis.competingExplanation }}</dd> }
+              }
+            </dl>
+          }
+          <details>
+            <summary>Prepared input · {{ selected.payloadHash.slice(0, 12) }}</summary>
+            @for (field of selected.fields | keyvalue; track field.key) {
+              <h3>{{ field.key }}</h3><pre>{{ field.value }}</pre>
+            }
+          </details>
+          <div class="inv-toolbar">
+            <button class="btn" [disabled]="!!busy()" (click)="selectAttempt(selected.id)">Refresh attempt</button>
+            <button class="btn" [disabled]="!!busy() || !selected.runtime.attached" (click)="present()">Show Arena tab</button>
+            <button class="btn" [disabled]="!!busy() || !liveForm()" (click)="checkFields()">Verify prepared fields</button>
+            <button class="btn" [disabled]="!!busy() || !liveForm() || !selected.profile.resultSelector" (click)="observe(false)">Capture now</button>
+            <button class="btn" [disabled]="!!busy() || !liveForm() || !selected.resultBaseline?.fingerprint" (click)="observe(true)">Wait for change</button>
+          </div>
+          @if (selected.runtime.attached && selected.state === 'needs_review' && !liveForm()) {
+            <p class="inv-muted">The Arena tab has moved beyond the prepared page. Saved evidence is still available.</p>
+          }
+          <p class="inv-muted">Verify the actual provider target and press Submit in Arena yourself.</p>
+          @if (preflight(); as check) {
+            <div role="status" class="inv-baseline">
+              <strong>{{ check.allMatch ? 'All mapped fields match' : 'The form differs from preparation' }}</strong>
+              <span>{{ check.checkedAt | date:'mediumTime' }}</span>
+              @for (field of check.fields; track field.field) { <span>{{ field.field }} · {{ label(field.status) }}</span> }
+            </div>
+          }
+          <h3>Saved captures</h3>
+          @for (capture of observations(); track capture.id) {
+            <button class="inv-row" [class.selected]="observation()?.id === capture.id" [attr.aria-pressed]="observation()?.id === capture.id"
+              [disabled]="!!busy()" (click)="showObservation(capture)">
+              <strong>{{ capture.observedAt | date:'medium' }}</strong>
+              <span>{{ label(capture.comparisonToPreparation || 'Baseline unavailable') }} · {{ capture.totalChars }} characters</span>
+            </button>
+          } @empty { <p>No captures for this attempt.</p> }
+          @if (observationOffset() || observations().length >= pageSize) {
+            <div class="inv-toolbar">
+              <button class="btn" [disabled]="!!busy() || observationOffset() === 0" (click)="observationPage(observationOffset() - pageSize)">Previous captures</button>
+              <button class="btn" [disabled]="!!busy() || observations().length < pageSize" (click)="observationPage(observationOffset() + pageSize)">More captures</button>
+            </div>
+          }
+          @if (observation(); as capture) {
+            <div class="inv-capture">
+              <h3>Capture <code>{{ capture.id }}</code></h3>
+              <p class="inv-muted">{{ capture.sourceUrl }} · {{ capture.selector || 'region unknown' }}{{ capture.truncated ? ' · truncated' : '' }}</p>
+              <pre>{{ capture.text }}</pre>
+              <div class="inv-toolbar">
+                <button class="btn" [disabled]="!!busy()" (click)="pinBaseline()">Use as comparison baseline</button>
+                @if (baseline(); as reference) {
+                  <button class="btn" [disabled]="!!busy() || reference.observationId === capture.id || !sameTarget(reference.target, selected.context)" (click)="compare()">Compare with baseline</button>
+                }
+                <button class="btn" [disabled]="!!busy()" (click)="followUp()">Draft follow-up</button>
+                <button class="btn" [disabled]="!!busy()" (click)="exportEvidence()">Download evidence JSON</button>
+              </div>
+            </div>
+          }
+          @if (comparison(); as result) {
+            <section class="inv-capture" aria-label="Capture comparison">
+              <h3>Capture comparison</h3>
+              <dl class="inv-facts">
+                <dt>Changed fields</dt><dd>{{ result.inputs.changed.join(', ') || 'None' }}</dd>
+                <dt>Added fields</dt><dd>{{ result.inputs.added.join(', ') || 'None' }}</dd>
+                <dt>Removed fields</dt><dd>{{ result.inputs.removed.join(', ') || 'None' }}</dd>
+                <dt>Field mapping</dt><dd>{{ result.sameFieldMapping ? 'Same' : 'Different' }}</dd>
+                <dt>Preparation URL</dt><dd>{{ result.samePreparationUrl ? 'Same' : 'Different' }}</dd>
+                <dt>DOM comparison</dt><dd>{{ label(result.resultComparison) }}</dd>
+                <dt>Candidate cites baseline</dt><dd>{{ result.candidateReferencesBaseline ? 'Yes' : 'No' }}</dd>
+              </dl>
+              <p class="inv-muted">Provider run identity and causal attribution are unverified.</p>
+            </section>
+          }
+        } @else {
+          <h2>Evidence inspector</h2>
+          <p>Select a saved attempt or prepare a new one.</p>
+        }
+      </section>
+    </div>
+  }
+</section>

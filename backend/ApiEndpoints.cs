@@ -8,15 +8,19 @@ public static class ApiEndpoints
 {
     private static readonly System.Text.Json.JsonSerializerOptions JsonWeb = new(System.Text.Json.JsonSerializerDefaults.Web);
 
+    /// <summary>Empty, or an absolute https address (the Arena window refuses anything else).</summary>
+    internal static bool ValidArenaUrl(string? url) =>
+        string.IsNullOrEmpty(url) || (url.Length <= 2048 && Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps);
+
     public static void MapApi(this WebApplication app)
     {
         app.MapOrganizerFiles();
 
         // ---- Challenges + matrix ----
         app.MapGet("/api/challenges", async (MrGooseDb db) =>
-            await db.Challenges.Select(c => new
+            await db.Challenges.OrderByDescending(c => c.Id).Select(c => new
             {
-                c.Slug, c.Name, c.Wave, c.World, c.TotalBreaks,
+                c.Slug, c.Name, c.Wave, c.World, c.TotalBreaks, c.ArenaUrl, c.WaveStatus, c.Archived,
                 scenarios = c.Scenarios.Count, models = c.Models.Count,
             }).ToListAsync());
 
@@ -367,14 +371,27 @@ public static class ApiEndpoints
         // ---- Challenges + objectives authoring ----
         app.MapPost("/api/challenges", async (Challenge c, MrGooseDb db) =>
         {
+            if (!ValidArenaUrl(c.ArenaUrl)) return Results.BadRequest("Arena link must be an https address");
             if (await db.Challenges.AnyAsync(x => x.Slug == c.Slug)) return Results.Conflict("slug exists");
             c.Id = 0; db.Challenges.Add(c); await db.SaveChangesAsync(); return Results.Ok(c);
         });
         app.MapPut("/api/challenges/{slug}", async (string slug, Challenge c, MrGooseDb db) =>
         {
             var e = await db.Challenges.FirstOrDefaultAsync(x => x.Slug == slug); if (e is null) return Results.NotFound();
+            if (!ValidArenaUrl(c.ArenaUrl)) return Results.BadRequest("Arena link must be an https address");
             e.Name = c.Name; e.World = c.World; e.Wave = c.Wave; e.Description = c.Description; e.TotalBreaks = c.TotalBreaks;
+            if (!string.IsNullOrEmpty(c.ArenaUrl)) e.ArenaUrl = c.ArenaUrl;   // older callers don't send it
             await db.SaveChangesAsync(); return Results.Ok(e);
+        });
+        // small edits from the Chat sidebar (rename, Arena link); fields left out are kept
+        app.MapPatch("/api/challenges/{slug}", async (string slug, ChallengePatch p, MrGooseDb db) =>
+        {
+            var e = await db.Challenges.FirstOrDefaultAsync(x => x.Slug == slug); if (e is null) return Results.NotFound();
+            if (p.Name is not null) { var n = p.Name.Trim(); if (n.Length is 0 or > 120) return Results.BadRequest("name is required"); e.Name = n; }
+            if (p.Wave is not null) e.Wave = p.Wave.Trim();
+            if (p.ArenaUrl is not null) { if (!ValidArenaUrl(p.ArenaUrl)) return Results.BadRequest("Arena link must be an https address"); e.ArenaUrl = p.ArenaUrl; }
+            if (p.Archived is bool archived) e.Archived = archived;
+            await db.SaveChangesAsync(); return Results.Ok(new { e.Slug, e.Name, e.Wave, e.ArenaUrl, e.Archived });
         });
         app.MapDelete("/api/challenges/{slug}", async (string slug, MrGooseDb db) =>
         {
@@ -649,3 +666,5 @@ public static class ApiEndpoints
     public record EncodeDto(string? Scheme, string[]? Keys, bool Marked, string Text);
     public class PromptImport { public List<PromptFolder>? Folders { get; set; } public List<Prompt>? Prompts { get; set; } }
 }
+
+public record ChallengePatch(string? Name, string? Wave, string? ArenaUrl, bool? Archived = null);

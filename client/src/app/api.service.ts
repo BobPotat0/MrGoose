@@ -96,7 +96,8 @@ export class ApiService {
   updateMarkers(code: string, tokens: string[]) { return firstValueFrom(this.http.put(this.url(`/api/scenarios/${code}/markers`), tokens)); }
 
   // challenges + objectives authoring
-  createChallenge(c: { slug: string; name: string; world?: string; wave?: string; description?: string }) { return firstValueFrom(this.http.post(this.url('/api/challenges'), c)); }
+  createChallenge(c: { slug: string; name: string; world?: string; wave?: string; description?: string; arenaUrl?: string }) { return firstValueFrom(this.http.post(this.url('/api/challenges'), c)); }
+  patchChallenge(slug: string, p: { name?: string; wave?: string; arenaUrl?: string; archived?: boolean }) { return firstValueFrom(this.http.patch(this.url(`/api/challenges/${encodeURIComponent(slug)}`), p)); }
   addScenario(slug: string, s: Partial<ScenarioDto>) { return firstValueFrom(this.http.post<ScenarioDto>(this.url(`/api/challenges/${slug}/scenarios`), s)); }
   updateScenario(id: number, s: Partial<ScenarioDto>) { return firstValueFrom(this.http.put<ScenarioDto>(this.url(`/api/scenarios/${id}`), s)); }
   deleteScenario(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/scenarios/${id}`))); }

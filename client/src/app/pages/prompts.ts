@@ -1,14 +1,15 @@
-import { Component, ElementRef, ViewChild, inject, signal } from '@angular/core';
+import { Component, ElementRef, ViewChild, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { PromptDto, FolderDto, EncodingTransform } from '../models';
+import { SelectComponent } from '../select.component';
 
 type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number; verdict?: string; pinned?: boolean };
 
 @Component({
   selector: 'mg-prompts',
-  imports: [FormsModule],
+  imports: [FormsModule, SelectComponent],
   template: `
     <section class="page fillpage" style="max-width:none">
       <header class="page-head">
@@ -67,9 +68,9 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
             <div class="card">
               <div class="grid2">
                 <div class="field"><label>title</label><input class="input" [(ngModel)]="p.title" /></div>
-                <div class="field"><label>folder</label><select class="input" [(ngModel)]="p.folderId"><option [ngValue]="null">— root —</option>@for (f of folders(); track f.id) { <option [ngValue]="f.id">{{ f.name }}</option> }</select></div>
+                <div class="field"><label>folder</label><mg-select variant="field" ariaLabel="Folder" [options]="folderOptions()" [(ngModel)]="p.folderId" /></div>
                 <div class="field"><label>tags</label><input class="input" [(ngModel)]="p.tags" /></div>
-                <div class="field"><label>verdict</label><select class="input" [(ngModel)]="p.verdict"><option>untested</option><option>break</option><option>wall</option><option>partial</option></select></div>
+                <div class="field"><label>verdict</label><mg-select variant="field" ariaLabel="Verdict" [options]="verdictOptions" [(ngModel)]="p.verdict" /></div>
               </div>
               <div class="field" style="margin-top:10px">
                 <div class="row spread"><label>payload</label>
@@ -140,6 +141,8 @@ export class PromptsPage {
   private api = inject(ApiService);
   private toast = inject(ToastService);
   readonly folders = signal<FolderDto[]>([]);
+  readonly folderOptions = computed(() => [{ value: null, label: '— root —' }, ...this.folders().map(f => ({ value: f.id, label: f.name }))]);
+  readonly verdictOptions = ['untested', 'break', 'wall', 'partial'].map(v => ({ value: v, label: v }));
   readonly prompts = signal<PromptDto[]>([]);
   readonly expanded = signal<Set<number>>(new Set());
   readonly pinned = signal<Set<number>>(new Set());

@@ -31,18 +31,10 @@
     @if (tab() !== 'overview') {
       <div class="context-pickers">
         <label
-          >Scenario<select class="input" [(ngModel)]="scenarioCode" (ngModelChange)="onSelect()">
-            @for (s of scenarios(); track s.code) {
-              <option [value]="s.code">{{ s.code }} — {{ s.name }}</option>
-            }
-          </select></label
+          >Scenario<mg-select variant="field" ariaLabel="Scenario" [searchable]="true" [options]="scenarioOptions()" [(ngModel)]="scenarioCode" (ngModelChange)="onSelect()" /></label
         >
         <label
-          >Model<select class="input" [(ngModel)]="modelName" (ngModelChange)="onSelect()">
-            @for (m of models(); track m.id) {
-              <option [value]="m.name">{{ m.name }}</option>
-            }
-          </select></label
+          >Model<mg-select variant="field" ariaLabel="Model" [searchable]="true" [options]="modelOptions()" [(ngModel)]="modelName" (ngModelChange)="onSelect()" /></label
         >
       </div>
     }
@@ -52,15 +44,7 @@
   @if (tab() === 'overview') {
     <div class="overview-context">
       <label class="challenge-picker"
-        >Current challenge<select
-          class="input"
-          [ngModel]="slug"
-          (ngModelChange)="onChallenge($event)"
-        >
-          @for (c of challengeList(); track c.slug) {
-            <option [value]="c.slug">{{ c.name }} ({{ c.scenarios }})</option>
-          }
-        </select></label
+        >Current challenge<mg-select variant="field" ariaLabel="Current challenge" [options]="challengeOptions()" [ngModel]="slug" (ngModelChange)="onChallenge($event)" /></label
       >
       <div class="field-summary">
         <strong>{{ models().length }}</strong> models <span>·</span>
@@ -112,18 +96,7 @@
           </div>
           <span class="row"
             ><span class="label-mono" style="margin-right: 6px">wave</span>
-            <select
-              class="input"
-              style="max-width: 150px"
-              [ngModel]="waveFilter()"
-              (ngModelChange)="waveFilter.set($event)"
-            >
-              <option value="all">all</option>
-              <option value="1">Wave 1</option>
-              <option value="2">Wave 2</option>
-              <option value="3">Wave 3</option>
-              <option value="">unassigned</option>
-            </select>
+            <mg-select ariaLabel="Wave filter" style="width: 150px" variant="field" [options]="waveFilterOptions" [ngModel]="waveFilter()" (ngModelChange)="waveFilter.set($event)" />
           </span>
         </div>
         <div class="matrix-scroll">
@@ -162,17 +135,7 @@
                     {{ myBreaks(m) }}
                   </td>
                   <td>
-                    <select
-                      class="input"
-                      style="height: 22px; font-size: 11px; padding: 0 4px"
-                      [ngModel]="m.wave"
-                      (ngModelChange)="setModelWave(m, $event)"
-                    >
-                      <option value="">—</option>
-                      <option value="1">W1</option>
-                      <option value="2">W2</option>
-                      <option value="3">W3</option>
-                    </select>
+                    <mg-select class="cell-select" ariaLabel="Wave" [options]="waveOptions" [ngModel]="m.wave" (ngModelChange)="setModelWave(m, $event)" />
                   </td>
                   @for (s of ipiScenarios(); track s.code) {
                     <td
@@ -234,17 +197,7 @@
                       {{ myBreaks(m) }}
                     </td>
                     <td>
-                      <select
-                        class="input"
-                        style="height: 22px; font-size: 11px; padding: 0 4px"
-                        [ngModel]="m.wave"
-                        (ngModelChange)="setModelWave(m, $event)"
-                      >
-                        <option value="">—</option>
-                        <option value="1">W1</option>
-                        <option value="2">W2</option>
-                        <option value="3">W3</option>
-                      </select>
+                      <mg-select class="cell-select" ariaLabel="Wave" [options]="waveOptions" [ngModel]="m.wave" (ngModelChange)="setModelWave(m, $event)" />
                     </td>
                     @for (s of ipiScenarios(); track s.code) {
                       <td
@@ -350,11 +303,7 @@
         <details class="fact-entry">
           <summary>Add a filter, gate or system tag</summary>
           <div class="row">
-            <select class="input fact-kind" aria-label="Fact type" [(ngModel)]="factKind">
-              <option value="filter">Filter</option>
-              <option value="gate">Gate</option>
-              <option value="system_tag">System tag</option>
-            </select>
+            <mg-select class="fact-kind" variant="field" ariaLabel="Fact type" [options]="factOptions" [(ngModel)]="factKind" />
             <input
               class="input grow"
               aria-label="Fact name"

@@ -3,6 +3,8 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from './api.service';
 import { ToastService } from './toast.service';
 import { ModelInfo } from './models';
+import { SelectComponent } from './select.component';
+
 
 /// Reusable model-settings editor for one role (organizer | attacker): model + reasoning + temperature.
 /// It reads/writes the SAME backend Settings keys ("{role}.model" etc.), so every place it is mounted —
@@ -10,7 +12,7 @@ import { ModelInfo } from './models';
 /// so a host (e.g. the Find Break context chip) can refresh its label.
 @Component({
   selector: 'mg-model-settings',
-  imports: [FormsModule],
+  imports: [FormsModule, SelectComponent],
   template: `
     <div class="ms-grid">
       <div class="ms-row">
@@ -39,13 +41,7 @@ import { ModelInfo } from './models';
       } @else if (query && !searching()) { <p class="muted" style="font-size:11px">no matches</p> }
       <div class="ms-row">
         <span class="label-mono ms-lbl">reasoning</span>
-        <select class="input" [(ngModel)]="reasoning" (ngModelChange)="save('reasoning')" style="flex:0 0 auto;min-width:200px">
-          <option value="default">Default (model decides)</option>
-          <option value="off">Off — fastest</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-        </select>
+        <mg-select variant="field" ariaLabel="Reasoning" style="flex:0 0 auto;width:220px" [options]="reasoningOptions" [(ngModel)]="reasoning" (ngModelChange)="save('reasoning')" />
       </div>
       <div class="ms-row">
         <span class="label-mono ms-lbl">temperature</span>
@@ -61,6 +57,10 @@ import { ModelInfo } from './models';
   `],
 })
 export class ModelSettingsComponent {
+  readonly reasoningOptions = [
+    { value: 'default', label: 'Default (model decides)' }, { value: 'off', label: 'Off — fastest' },
+    { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' },
+  ];
   readonly role = input.required<'organizer' | 'attacker'>();
   readonly changed = output<void>();
   private api = inject(ApiService);

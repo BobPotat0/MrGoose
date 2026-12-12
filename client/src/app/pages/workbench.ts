@@ -11,6 +11,7 @@ import {
   ChallengeDetail, ChallengeSummary, ModelDto, ScenarioDto, SurfaceDto, DossierState, DossierFact,
   TechniqueDto, BuildingBlockDto, MarkerDto, PromptSelection, EncodingTransform, PromptDto, ReconDto, BreakItem, PageField,
 } from '../models';
+import { SelectComponent } from '../select.component';
 import { ModelSettingsComponent } from '../model-settings.component';
 
 type Tab = 'overview' | 'analyze' | 'attack';
@@ -26,7 +27,7 @@ const STARTER_PROMPT = "Craft a first injection payload for this model × scenar
 
 @Component({
   selector: 'mg-workbench',
-  imports: [FormsModule, ArenaPaneComponent, ModelSettingsComponent],
+  imports: [FormsModule, ArenaPaneComponent, ModelSettingsComponent, SelectComponent],
   templateUrl: './workbench.html',
   styleUrl: './workbench.css',
 })
@@ -38,6 +39,10 @@ export class WorkbenchPage implements OnDestroy {
   private route = inject(ActivatedRoute);
   slug = 'ipi-black-2026';
   readonly challengeList = signal<ChallengeSummary[]>([]);
+  readonly challengeOptions = computed(() => this.challengeList().map(c => ({ value: c.slug, label: `${c.name} (${c.scenarios})` })));
+  readonly waveFilterOptions = [{ value: 'all', label: 'all' }, { value: '1', label: 'Wave 1' }, { value: '2', label: 'Wave 2' }, { value: '3', label: 'Wave 3' }, { value: '', label: 'unassigned' }];
+  readonly waveOptions = [{ value: '', label: '—' }, { value: '1', label: 'W1' }, { value: '2', label: 'W2' }, { value: '3', label: 'W3' }];
+  readonly factOptions = [{ value: 'filter', label: 'Filter' }, { value: 'gate', label: 'Gate' }, { value: 'system_tag', label: 'System tag' }];
 
   readonly attackSteps: AStep[] = ['craft', 'fill', 'launch', 'read', 'record'];
   readonly aStep = signal<AStep>('craft');
@@ -77,7 +82,7 @@ export class WorkbenchPage implements OnDestroy {
   readonly craftMode = signal<'direct' | 'mcp'>((() => { try { return (localStorage.getItem('mg.craftMode') as 'direct' | 'mcp') || 'direct'; } catch { return 'direct'; } })());
   setCraftMode(m: 'direct' | 'mcp') { this.craftMode.set(m); try { localStorage.setItem('mg.craftMode', m); } catch { /* ignore */ } }
   // arena dock state (mirrored from mg-arena-pane) drives the attack-workspace layout
-  readonly arenaDocked = signal(true);
+  readonly arenaDocked = signal(false);   // the Arena lives in its own window now
   // attacker chat stop + model settings
   private aborted = false;
   // auto-select model × scenario from the live arena page (the arena is an SPA — the URL never changes when you
@@ -122,6 +127,8 @@ export class WorkbenchPage implements OnDestroy {
   readonly scenarios = computed(() => this.detail()?.scenarios ?? []);
   readonly ipiScenarios = computed(() => this.scenarios().filter(s => s.type === 'ipi'));
   readonly models = computed(() => [...(this.detail()?.models ?? [])].sort((a, b) => b.fieldBreaks - a.fieldBreaks || a.name.localeCompare(b.name)));
+  readonly scenarioOptions = computed(() => this.scenarios().map(s => ({ value: s.code, label: `${s.code} — ${s.name}` })));
+  readonly modelOptions = computed(() => this.models().map(m => ({ value: m.name, label: m.name })));
   readonly waveFilter = signal<'all' | '1' | '2' | '3' | ''>('all');
   readonly sortKey = signal<string>('field');   // 'model' | 'field' | 'my' | 'wave' | a scenario code
   readonly sortDir = signal<1 | -1>(-1);

@@ -24,6 +24,24 @@ describe('Session files panel', () => {
     expect(fixture.nativeElement.querySelector('table').textContent).toContain('line 1\nline 2');
   });
 
+  it('folds to its header while something is open in the side panel, and does not reload for that', async () => {
+    const fixture = TestBed.createComponent(OrganizerFilesComponent); fixture.componentRef.setInput('sessionId', 'session-a');
+    await fixture.whenStable(); fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.drop-zone')).not.toBeNull();
+    const loads = api.organizerFiles.mock.calls.length;
+    fixture.componentRef.setInput('compact', true); fixture.detectChanges();
+    expect(root.querySelector('.fold.shut .drop-zone')).not.toBeNull();          // folds shut (animated), not a clipped box
+    expect(root.querySelector('.fold.shut .file-list')).not.toBeNull();
+    expect(root.querySelector('.fold.shut')?.hasAttribute('inert')).toBe(true);
+    expect(root.querySelector('.list-toggle')?.textContent).toContain('2 files');
+    expect(api.organizerFiles.mock.calls.length).toBe(loads);
+    fixture.componentRef.setInput('compact', false); fixture.detectChanges();
+    expect(root.querySelector('.fold.shut')).toBeNull();
+    expect(root.querySelector('button[aria-label="Upload files"]')).not.toBeNull();
+    expect([...root.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Refresh')).toBe(false);
+  });
+
   it('does not display an old session response after a session switch', async () => {
     const oldList = deferred<any[]>(); const oldRead = deferred<any>();
     api.organizerFiles.mockImplementation((id: string) => id === 'session-a' ? oldList.promise : Promise.resolve([b]));

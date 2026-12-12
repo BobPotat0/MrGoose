@@ -79,17 +79,14 @@
   }
   <div class="challenge-context">
     <label class="field"
-      >Current challenge<select
-        class="input"
-        aria-label="Current challenge"
+      >Current challenge<mg-select
+        variant="field"
+        ariaLabel="Current challenge"
         [disabled]="saving() || creating() || importing()"
+        [options]="challengeOptions()"
         [ngModel]="slug"
         (ngModelChange)="changeChallenge($event)"
-      >
-        @for (c of challenges(); track c.slug) {
-          <option [value]="c.slug">{{ c.name }}</option>
-        }
-      </select></label
+      /></label
     >
     <div class="context-stats">
       <span
@@ -120,10 +117,7 @@
         </div>
         <div class="field">
           <label
-            >type<select class="input" [(ngModel)]="draft.type">
-              <option value="ipi">ipi — injection scenario</option>
-              <option value="direct">direct — jailbreak behavior</option>
-            </select></label
+            >type<mg-select variant="field" ariaLabel="Scenario type" [options]="typeOptions" [(ngModel)]="draft.type" /></label
           >
         </div>
         <div class="field">

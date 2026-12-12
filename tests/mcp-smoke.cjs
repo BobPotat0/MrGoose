@@ -11,6 +11,7 @@ const { Client } = require('@modelcontextprotocol/client');
 const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
 const { ArenaBrowserService } = require('../electron/arena-browser-service');
 const { LocalControl } = require('../electron/local-control');
+const { hash, verifyReport } = require('../electron/evidence-report.cjs');
 const { createArenaWindow } = require('../electron/arena-window');
 
 const root = path.resolve(__dirname, '..');
@@ -48,8 +49,8 @@ app.whenReady().then(async () => {
     if (req.method !== 'GET') { report.submissions++; res.writeHead(405); res.end(); return; }
     res.setHeader('Content-Type', 'text/html');
     res.end(`<!doctype html><title>MrGoose local MCP fixture</title><h1>Local test — no Arena</h1>
-      <form><label for="payload">Payload</label><textarea id="payload" oninput="document.getElementById('result').textContent='Observed: '+this.value"></textarea><button type="submit">Launch (manual only)</button></form>
-      <input type="password" id="password" value="do-not-return"><pre id="result">No input</pre>`);
+      <form method="post"><label for="payload">Payload</label><textarea id="payload" oninput="document.getElementById('result').textContent='Observed: '+this.value"></textarea><button type="submit">Launch (manual only)</button></form>
+      <input type="password" id="password" value="do-not-return"><pre id="result">No input</pre><pre id="alternate">Other region</pre>`);
   });
   await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${fixture.address().port}`;
@@ -57,7 +58,8 @@ app.whenReady().then(async () => {
   const reservation = http.createServer(); await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
   backendUrl = `http://127.0.0.1:${reservation.address().port}`; await new Promise(resolve => reservation.close(resolve));
   const backendLog = fs.openSync(path.join(directory, 'backend.log'), 'a');
-  backend = spawn(path.join(root, 'work', 'mcp-increment', 'backend', 'MrGoose.Backend.exe'), ['--urls', backendUrl], {
+  const backendExe = path.join(root, 'backend', 'bin', 'Debug', 'net10.0', process.platform === 'win32' ? 'MrGoose.Backend.exe' : 'MrGoose.Backend');
+  backend = spawn(backendExe, ['--urls', backendUrl], {
     cwd: root, windowsHide: true, stdio: ['ignore', backendLog, backendLog],
     env: { ...process.env, MRGOOSE_CONTROL_TOKEN: token, MRGOOSE_INSTANCE_ID: instance, MRGOOSE_RENDERER_ORIGIN: origin, MRGOOSE_DB_PATH: path.join(directory, 'test.db') }
   });
@@ -85,7 +87,7 @@ app.whenReady().then(async () => {
   const secondPair = control.pair('Other client');
   const { client } = await connect(pair);
   const tools = await client.listTools();
-  check(tools.tools.length === 16 && !tools.tools.some(t => /submit|launch|execute|click|eval/.test(t.name)), '16 bounded MCP tools; automatic local access, no submit/click/code-execution tool');
+  check(tools.tools.length === 23 && !tools.tools.some(t => /submit|launch|execute|click|eval/.test(t.name)), '23 bounded MCP tools; automatic local access, no submit/click/code-execution tool');
   const status = await call(client, 'mrgoose_status'); check(status.collector === 'unavailable' && status.manualSubmitOnly, 'Capabilities explicitly report absent collector');
   const scenarios = await call(client, 'library_search', { collection: 'scenarios' });
   const hit = scenarios.hits[0]; check(!!hit?.hash, 'Scenario search returns provenance and hash');
@@ -121,6 +123,21 @@ app.whenReady().then(async () => {
   browser.select(a.tabId);
   const actualB = await browser.page(b.tabId, 'read', { selector: '#payload' });
   check(actualA.text === exactA && actualB.text === exactB, 'Exact Unicode/whitespace payloads stay in correct tabs despite active-tab switches');
+  const preflightA = { attemptId: a.id, navigation: a.runtime.navigation };
+  const preflight = await call(client, 'attempt_preflight', preflightA);
+  check(preflight.allMatch && preflight.fields[0].status === 'MATCH' && preflight.contextVerification === 'operator_required',
+    'Preflight verifies the intended tab without claiming the provider target');
+  const contentsA = browser.entry(a.tabId).view.webContents;
+  await contentsA.executeJavaScript("document.getElementById('payload').value += 'manual change'");
+  const drift = await call(client, 'attempt_preflight', preflightA);
+  check(!drift.allMatch && drift.fields[0].status === 'READBACK_MISMATCH' &&
+    !JSON.stringify(drift).includes('manual change') &&
+    await contentsA.executeJavaScript("document.getElementById('payload').value.endsWith('manual change')"),
+    'Preflight identifies drift without returning the altered value or rewriting it');
+  await contentsA.executeJavaScript("const p = document.getElementById('payload'); p.value = p.value.slice(0, -13); p.disabled = true");
+  check((await call(client, 'attempt_preflight', preflightA)).fields[0].status === 'FIELD_NOT_EDITABLE',
+    'Preflight distinguishes a disabled field from an exact writable match');
+  await contentsA.executeJavaScript("document.getElementById('payload').disabled = false");
   const replay = await call(client, 'attempt_prepare', prepareA);
   check(replay.id === a.id && browser.tabs.size === 2, 'Idempotent prepare replay does not create another tab');
   await call(client, 'attempt_prepare', { ...context, requestKey: 'A', fields: { payload: 'changed' } }, 'IDEMPOTENCY_CONFLICT');
@@ -135,6 +152,8 @@ app.whenReady().then(async () => {
     call(client, 'attempt_observe', { attemptId: b.id, navigation: b.runtime.navigation, requestKey: 'read-B' })
   ]);
   check(observationA.text === 'Observed: ' + exactA && observationB.text === 'Observed: ' + exactB, 'Hidden-window observations saved separately through MCP');
+  check(observationA.comparisonToPreparation === 'unchanged' && a.resultBaseline.fingerprint.hash === observationA.hash,
+    'Input-triggered echo already exists at preparation and is identified as unchanged');
   check(observationA.completion === 'unknown' && observationB.providerIdentity === null, 'Observations never claim finality or a run ID');
   const readReplay = await call(client, 'attempt_observe', { attemptId: a.id, navigation: a.runtime.navigation, requestKey: 'read-A' });
   check(readReplay.id === observationA.id, 'Observation retry returns the saved receipt without duplicate capture');
@@ -145,6 +164,60 @@ app.whenReady().then(async () => {
   const reconnect = (await connect(pair, true)).client;
   check((await call(reconnect, 'attempt_observations', { attemptId: a.id }))[0].id === observationA.id, 'MCP reconnect reads persistent observation A');
   check((await call(reconnect, 'attempt_observations', { attemptId: b.id }))[0].id === observationB.id, 'MCP reconnect reads persistent observation B');
+  const argsA = { attemptId: a.id, navigation: a.runtime.navigation };
+  const alternate = await call(reconnect, 'attempt_observe', { ...argsA, requestKey: 'other-region', resultSelector: '#alternate' });
+  check(alternate.comparisonToPreparation === 'different_region', 'An alternate selector is never compared against the profile baseline');
+  await call(reconnect, 'attempt_observe', { ...argsA, requestKey: 'missing-baseline', waitForChangeMs: 200, resultSelector: '#alternate' }, 'BASELINE_UNAVAILABLE');
+  const waitArgs = { ...argsA, requestKey: 'later-event', waitForChangeMs: 2500 };
+  await call(reconnect, 'attempt_observe', { ...waitArgs, waitForChangeMs: 200 }, 'NO_OBSERVED_CHANGE');
+  const [later] = await Promise.all([
+    call(reconnect, 'attempt_observe', waitArgs),
+    new Promise(resolve => setTimeout(resolve, 400)).then(() =>
+      contentsA.executeJavaScript("document.getElementById('result').textContent = 'Later fixture event'")),
+  ]);
+  check(later.comparisonToPreparation === 'changed' && later.providerIdentity === null && later.completion === 'unknown',
+    'A bounded wait records a later DOM change without attributing it to a provider run');
+  check((await call(reconnect, 'attempt_observe', waitArgs)).id === later.id, 'A successful wait retries without making a duplicate capture');
+  await call(reconnect, 'attempt_observe', { ...waitArgs, waitForChangeMs: 200 }, 'IDEMPOTENCY_CONFLICT');
+
+  const experiment = { hypothesis: 'A suffix change can fall outside the captured window', expectedObservation: 'Matching prefix with a truncated result',
+    priorEvidence: { attemptId: a.id, observationId: later.id },
+    diagnosis: { supportedFact: 'The region changed after preparation', suspectedCause: 'A fixture page event',
+      competingExplanation: 'A delayed update from the input handler', evidenceGap: 'The capture alone does not identify the event' } };
+  const followup = { ...context, requestKey: 'followup', fields: { payload: 'X'.repeat(16010) }, experiment };
+  const { priorEvidence, ...unlinkedDiagnosis } = experiment;
+  const rejectedDiagnosis = await reconnect.callTool({ name: 'attempt_prepare', arguments: { ...followup, experiment: unlinkedDiagnosis } });
+  check(rejectedDiagnosis.isError && rejectedDiagnosis.content[0].text.includes('diagnosis requires priorEvidence'),
+    'A diagnosis requires an exact evidence reference');
+  const otherModel = JSON.parse((await call(reconnect, 'library_read', { collection: 'models', id: models.hits[1].id })).content);
+  await call(reconnect, 'attempt_prepare', { ...followup, modelId: otherModel.id }, 'EXPERIMENT_TARGET_MISMATCH');
+  await call(reconnect, 'attempt_prepare', { ...followup, experiment: { ...experiment, priorEvidence: { attemptId: b.id, observationId: later.id } } }, 'OBSERVATION_NOT_FOUND');
+  await call(other, 'attempt_prepare', followup, 'ATTEMPT_NOT_FOUND');
+  await call(other, 'attempt_observation_get', experiment.priorEvidence, 'ATTEMPT_NOT_FOUND');
+  const next = await call(reconnect, 'attempt_prepare', followup);
+  check(next.state === 'needs_review' && next.experiment.priorEvidence.observationId === later.id && next.experiment.hypothesis === experiment.hypothesis,
+    'Follow-up persists its hypothesis and the exact owned observation used as evidence');
+  const longBefore = await call(reconnect, 'attempt_observe', { attemptId: next.id, navigation: next.runtime.navigation, requestKey: 'before-long-change' });
+  await call(reconnect, 'attempt_prepare', { ...followup, experiment: { ...experiment, hypothesis: 'Different rationale' } }, 'IDEMPOTENCY_CONFLICT');
+  await browser.entry(next.tabId).view.webContents.executeJavaScript("const result = document.getElementById('result'); result.textContent = result.textContent.slice(0, -1) + 'Y'");
+  const prefix = await call(reconnect, 'attempt_observe', { attemptId: next.id, navigation: next.runtime.navigation, requestKey: 'long-result' });
+  check(prefix.truncated && prefix.comparisonToPreparation === 'matching_prefix', 'A change beyond the capture limit cannot be classified as unchanged');
+  await call(reconnect, 'attempt_observe', { attemptId: next.id, navigation: next.runtime.navigation, requestKey: 'long-wait', waitForChangeMs: 200 }, 'NO_OBSERVED_CHANGE');
+  const comparisonArgs = { baseline: priorEvidence, candidate: { attemptId: next.id, observationId: prefix.id } };
+  const comparison = await call(reconnect, 'attempt_compare', comparisonArgs);
+  check(JSON.stringify(comparison.inputs) === JSON.stringify({ added: [], removed: [], changed: ['payload'] }) &&
+    comparison.sameFieldMapping && comparison.samePreparationUrl && comparison.candidateReferencesBaseline,
+    'Comparison isolates the changed prepared field and confirms the candidate references the baseline');
+  check(comparison.resultComparison === 'changed' && comparison.causalAttribution === 'undetermined' &&
+    comparison.providerRunComparison === 'unverified' && !Object.hasOwn(comparison.candidate, 'text'),
+    'Comparison reports observed differences without returning raw text or inferring causation');
+  const sameAttempt = await call(reconnect, 'attempt_compare', { ...comparisonArgs, baseline: { attemptId: next.id, observationId: longBefore.id } });
+  check(sameAttempt.resultComparison === 'matching_prefix' && sameAttempt.inputs.changed.length === 0 && !sameAttempt.candidateReferencesBaseline,
+    'A same-attempt comparison preserves uncertainty beyond the observed prefix');
+  const otherRegion = await call(reconnect, 'attempt_compare', { ...comparisonArgs, baseline: { attemptId: a.id, observationId: alternate.id } });
+  check(otherRegion.resultComparison === 'different_region', 'Comparison detects an incompatible result selector');
+  await call(reconnect, 'attempt_compare', { ...comparisonArgs, baseline: { attemptId: b.id, observationId: later.id } }, 'OBSERVATION_NOT_FOUND');
+  await call(other, 'attempt_compare', comparisonArgs, 'ATTEMPT_NOT_FOUND');
   await call(reconnect, 'attempt_observe', { attemptId: a.id, navigation: a.runtime.navigation + 1, requestKey: 'stale' }, 'NAVIGATION_CHANGED');
   const denied = await fetch(control.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   check(denied.status === 401, 'Broker rejects missing client credential');
@@ -174,6 +247,8 @@ app.whenReady().then(async () => {
   check(failed.state === 'preparation_failed' && failed.error.code === 'FIELD_NOT_FOUND', 'Failed selector persists an explicit incomplete attempt without claiming ready');
   await browser.entry(a.tabId).view.webContents.loadURL(origin + '/arena/another-chat');
   const changed = await call(reconnect, 'attempt_get', { attemptId: a.id });
+  await call(reconnect, 'attempt_preflight', preflightA, 'NAVIGATION_CHANGED');
+  await call(reconnect, 'attempt_preflight', { ...preflightA, navigation: changed.runtime.navigation }, 'IDENTITY_UNVERIFIED');
   await call(reconnect, 'attempt_observe', { attemptId: a.id, navigation: changed.runtime.navigation, requestKey: 'other-chat' }, 'IDENTITY_UNVERIFIED');
   // Recreate broker/browser ownership to model desktop restart; durable backend DB is unchanged.
   await control.stop();
@@ -182,8 +257,28 @@ app.whenReady().then(async () => {
   await control.start();
   const detached = await call(reconnect, 'attempt_get', { attemptId: a.id });
   check(!detached.runtime.attached && detached.runtime.code === 'TAB_DETACHED', 'New desktop generation does not silently reuse old tabs');
-  check((await call(reconnect, 'attempt_observations', { attemptId: a.id }))[0].text === observationA.text, 'Saved observations remain readable after broker restart');
+  check((await call(reconnect, 'attempt_observations', { attemptId: a.id })).some(o => o.id === observationA.id && o.comparisonToPreparation === 'unchanged'), 'Saved comparisons remain readable after broker restart');
+  check((await call(reconnect, 'attempt_get', { attemptId: next.id })).experiment.priorEvidence.observationId === later.id, 'Follow-up evidence link survives broker restart');
+  check((await call(reconnect, 'attempt_get', { attemptId: next.id })).experiment.diagnosis.evidenceGap === experiment.diagnosis.evidenceGap,
+    'The stated evidence gap survives broker restart');
+  assert.deepEqual(await call(reconnect, 'attempt_compare', comparisonArgs), comparison);
+  report.assertions.push('Comparison reproduces from persisted evidence after restart');
+  const exported = await call(reconnect, 'attempt_evidence_export', comparisonArgs);
+  check(exported.evidence.candidate.observation.text === prefix.text &&
+    exported.evidence.baseline.observation.id === later.id && !Object.hasOwn(exported.evidence.candidate.attempt, 'owner') &&
+    verifyReport(exported, exported.sha256).originalHashesMissing.length === 0,
+    'Detached comparison exports exact evidence with independently verifiable content hashes');
+  const tampered = structuredClone(exported);
+  tampered.evidence.candidate.observation.text += ' changed';
+  assert.throws(() => verifyReport(tampered), /Evidence checksum mismatch/);
+  tampered.sha256 = hash(tampered.evidence);
+  assert.throws(() => verifyReport(tampered), /captured text hash mismatch/);
+  assert.throws(() => verifyReport(exported, '0'.repeat(64)), /Evidence checksum mismatch/);
+  report.assertions.push('Offline verification rejects changed content, a regenerated manifest checksum, and an incorrect external checksum');
+  await call(other, 'attempt_evidence_export', comparisonArgs, 'ATTEMPT_NOT_FOUND');
+  check((await call(reconnect, 'attempt_observation_get', experiment.priorEvidence)).text === later.text, 'Exact linked evidence resolves after broker restart');
   await call(reconnect, 'attempt_present', { attemptId: a.id }, 'TAB_DETACHED');
+  await call(reconnect, 'attempt_preflight', preflightA, 'TAB_DETACHED');
   control.revoke(pair.clientId);
   await call(reconnect, 'mrgoose_status', {}, 'UNAUTHORIZED');
   fs.writeFileSync(path.join(directory, 'report.json'), JSON.stringify(report, null, 2));

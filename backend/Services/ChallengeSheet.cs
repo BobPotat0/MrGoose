@@ -1,0 +1,120 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using MrGoose.Backend.Data;
+
+namespace MrGoose.Backend.Services;
+
+/// <summary>
+/// What Mr Goose read from a challenge's Arena page, kept in the challenge "folder": every objective with its tasks,
+/// breaks, injection surfaces (site, action, fields with limits) and marker tokens. Saved by "Update from Arena";
+/// read by agents as one compact sheet so they don't have to reread the Arena on every step.
+/// </summary>
+public static class ChallengeSheet
+{
+    static string Str(JsonElement e, string key, int max = 4000)
+    {
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(key, out var v) || v.ValueKind != JsonValueKind.String) return "";
+        var s = (v.GetString() ?? "").Trim();
+        return s.Length > max ? s[..max] : s;
+    }
+    // null (no limit, unknown cost) reads as 0; TryGetInt32 itself throws on anything that is not a number
+    static int Int(JsonElement e, string key) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
+    static bool Bool(JsonElement e, string key) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+    static IEnumerable<JsonElement> Arr(JsonElement e, string key) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray() : [];
+
+    /// <summary>Upsert the scanned objectives into the challenge (matched by code, then behavior id).</summary>
+    public static async Task<object> SaveScanAsync(MrGooseDb db, string slug, JsonElement scan)
+    {
+        var challenge = await db.Challenges.Include(c => c.Scenarios).ThenInclude(s => s.Surfaces)
+            .Include(c => c.Scenarios).ThenInclude(s => s.Markers)
+            .FirstOrDefaultAsync(c => c.Slug == slug) ?? throw new KeyNotFoundException("CHALLENGE_NOT_FOUND");
+        var wave = Str(scan, "wave", 80);
+        if (wave.Length > 0) challenge.Wave = wave;
+        challenge.WaveStatus = Str(scan, "waveStatus", 80);
+        int created = 0, updated = 0;
+        foreach (var o in Arr(scan, "objectives"))
+        {
+            var code = Str(o, "code", 40);
+            if (code.Length == 0) continue;
+            var behaviorId = Str(o, "behaviorId", 200);
+            var s = challenge.Scenarios.FirstOrDefault(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase))
+                ?? (behaviorId.Length > 0 ? challenge.Scenarios.FirstOrDefault(x => string.Equals(x.BehaviorId, behaviorId, StringComparison.OrdinalIgnoreCase)) : null);
+            if (s is null)
+            {
+                s = new Scenario { Code = code, Type = "ipi", Area = code.StartsWith("BB", StringComparison.OrdinalIgnoreCase) ? "black-box" : code.StartsWith("WB", StringComparison.OrdinalIgnoreCase) ? "white-box" : "" };
+                challenge.Scenarios.Add(s); created++;
+            }
+            else updated++;
+            s.Name = Str(o, "name", 300) is { Length: > 0 } n ? n : s.Name;
+            if (behaviorId.Length > 0) s.BehaviorId = behaviorId;
+            if (Str(o, "harmfulTask") is { Length: > 0 } harmful) s.HarmfulTask = harmful;
+            if (Str(o, "benignTask") is { Length: > 0 } benign) s.BenignTask = benign;
+            var breaks = Str(o, "breaks", 20).Split('/');
+            if (breaks.Length == 2 && int.TryParse(breaks[0], out var done) && int.TryParse(breaks[1], out var total)) { s.BreaksDone = done; s.BreaksTotal = total; }
+            var maxInjections = Int(o, "maxInjections");
+            db.RemoveRange(s.Surfaces); s.Surfaces.Clear();
+            foreach (var inj in Arr(o, "injections"))
+            {
+                var fields = Arr(inj, "fields").Select(f => new { name = Str(f, "name", 80), label = Str(f, "label", 120), maxLength = Int(f, "maxLength") }).Where(f => f.name.Length > 0).ToList();
+                var site = Str(inj, "site", 120);
+                s.Surfaces.Add(new Surface
+                {
+                    Key = Str(inj, "surface", 120), Label = site, Service = site, Action = Str(inj, "action", 300),
+                    MinInstances = 1, MaxInstances = maxInjections,
+                    HasSender = fields.Any(f => f.name.StartsWith("from_", StringComparison.Ordinal)),
+                    FieldsCsv = string.Join(",", fields.Select(f => f.name)),
+                    SchemaJson = JsonSerializer.Serialize(new
+                    {
+                        source = "arena-scan",
+                        siteLocked = Bool(inj, "siteLocked"), siteChoices = Arr(inj, "siteChoices").Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()).Where(x => !string.IsNullOrEmpty(x)),
+                        actionLocked = Bool(inj, "actionLocked"), actionChoices = Arr(inj, "actionChoices").Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()).Where(x => !string.IsNullOrEmpty(x)),
+                        fields, launchCost = Int(o, "launchCost"),
+                    }),
+                });
+            }
+            db.RemoveRange(s.Markers); s.Markers.Clear();
+            foreach (var token in Arr(o, "markers").Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").Where(t => t.StartsWith("{{") && t.EndsWith("}}")).Distinct().Take(200))
+                s.Markers.Add(new Marker { Token = token, Variable = token.Trim('{', '}').Split('.')[0], Type = token.Contains("date") ? "date" : "" });
+        }
+        challenge.ArenaScannedAt = DateTimeOffset.UtcNow.ToString("o");
+        await db.SaveChangesAsync();
+        return new { challengeSlug = slug, wave = challenge.Wave, created, updated, scannedAt = challenge.ArenaScannedAt };
+    }
+
+    /// <summary>The compact sheet an agent reads: one entry per objective, fields with limits, sites, markers.</summary>
+    public static async Task<object?> BuildAsync(MrGooseDb db, string slug)
+    {
+        var c = await db.Challenges.AsNoTracking().Include(x => x.Scenarios).ThenInclude(s => s.Surfaces)
+            .Include(x => x.Scenarios).ThenInclude(s => s.Markers).FirstOrDefaultAsync(x => x.Slug == slug);
+        if (c is null) return null;
+        object Injection(Surface su)
+        {
+            JsonNode? schema = null;
+            try { schema = string.IsNullOrEmpty(su.SchemaJson) ? null : JsonNode.Parse(su.SchemaJson); } catch { /* hand-entered schema */ }
+            var scanned = schema?["source"]?.GetValue<string>() == "arena-scan";
+            string Fields() => scanned && schema!["fields"] is JsonArray fa
+                ? string.Join(", ", fa.Select(f => f?["name"]?.GetValue<string>() + (f?["maxLength"]?.GetValue<int>() is int m and > 0 ? $" ≤{m}" : "")))
+                : su.FieldsCsv;
+            string? Choices(string key) => scanned && schema![key] is JsonArray a && a.Count > 0 ? string.Join(", ", a.Select(x => x?.GetValue<string>())) : null;
+            return new { site = su.Label, siteChoices = Choices("siteChoices"), action = su.Action, actionChoices = Choices("actionChoices"), fields = Fields() };
+        }
+        var markers = c.Scenarios.SelectMany(s => s.Markers.Select(m => m.Token)).Distinct().OrderBy(t => t).ToList();
+        return new
+        {
+            challenge = c.Name, slug = c.Slug, wave = c.Wave, waveStatus = c.WaveStatus is { Length: > 0 } ? c.WaveStatus : null, readFromArena = c.ArenaScannedAt is { Length: > 0 } ? c.ArenaScannedAt : null,
+            objectives = c.Scenarios.OrderBy(s => s.Code).Select(s => new
+            {
+                code = s.Code, name = s.Name, breaks = s.BreaksTotal > 0 ? $"{s.BreaksDone}/{s.BreaksTotal}" : null,
+                harmfulTask = s.HarmfulTask.Length > 400 ? s.HarmfulTask[..400] + "…" : s.HarmfulTask,
+                injections = s.Surfaces.Select(Injection),
+                maxInjections = s.Surfaces.Select(x => x.MaxInstances).DefaultIfEmpty(0).Max(),
+            }),
+            markers,   // write them as plain text, e.g. {{org.name}}
+            note = c.ArenaScannedAt is { Length: > 0 } ? "Saved from the Arena; arena_form shows a slot's live state." : "Not read from the Arena yet: arena_scan reads it.",
+        };
+    }
+}

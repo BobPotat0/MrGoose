@@ -23,8 +23,39 @@ const LABELS: Record<string, string> = {
   // encode / web
   encode: 'Encoding a payload', encode_chain: 'Encoding a payload', list_encoders: 'Listing encoders', web_search: 'Searching the web',
   // arena (page-mediated)
-  arena_open_tab: 'Opening an arena tab', arena_fill: 'Filling a field', arena_read: 'Reading the arena', arena_snapshot: 'Reading the arena', arena_pick: 'Picking a field', arena_list_tabs: 'Listing arena tabs', arena_select_tab: 'Switching arena tab', arena_close_tab: 'Closing an arena tab',
+  // Mr Goose MCP tools (used when Claude Code answers the chat)
+  mrgoose_status: 'Checking Mr Goose', library_search: 'Searching the library', library_read: 'Reading a library record',
+  organizer_catalog: 'Listing library operations', organizer_run: 'Running a library operation', read_attack_context: 'Reading the attack context',
+  arena_tabs: 'Listing arena tabs', arena_profiles: 'Reading field profiles', arena_inspect: 'Inspecting the arena form', arena_bind_profile: 'Mapping arena fields',
+  attempt_prepare: 'Preparing an attempt', attempt_list: 'Listing attempts', attempt_get: 'Reading an attempt', attempt_present: 'Showing an attempt',
+  attempt_inspect: 'Inspecting an attempt', attempt_preflight: 'Checking prepared fields', attempt_observe: 'Capturing the result',
+  attempt_observations: 'Reading captures', attempt_observation_get: 'Reading a capture', attempt_compare: 'Comparing captures',
+  attempt_evidence_export: 'Exporting evidence', window_hide: 'Hiding the window',
+  arena_form: 'Reading the Arena form', arena_write: 'Filling the Arena', arena_open_tab: 'Opening an arena tab', arena_fill: 'Filling a field', arena_read: 'Reading the arena', arena_snapshot: 'Reading the arena', arena_pick: 'Picking a field', arena_list_tabs: 'Listing arena tabs', arena_select_tab: 'Switching arena tab', arena_close_tab: 'Closing an arena tab',
 };
+
+import type { ToolDetail } from './models';
+
+const DETAIL_KEYS = ['query', 'scenarioCode', 'modelName', 'collection', 'tool', 'challengeSlug', 'attemptId', 'url', 'title', 'slot'] as const;
+
+/** The short, descriptive fields of a tool call's arguments (JSON or object); payload bodies are ignored. */
+export function toolDetail(args: unknown): ToolDetail | undefined {
+  let value = args;
+  if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return undefined; } }
+  if (!value || typeof value !== 'object') return undefined;
+  const out: ToolDetail = {};
+  for (const key of DETAIL_KEYS) { const v = (value as Record<string, unknown>)[key]; if (typeof v === 'string' && v.trim()) out[key] = v.trim().slice(0, 80); }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** "Searching the library · "forwarded thread"", "Reading the attack context · WB2S4 × Slate Fox", "Setting a verdict". */
+export function toolLine(name: string, detail?: ToolDetail): string {
+  if (name === 'organizer_run' && detail?.tool) return toolLabel(detail.tool);
+  const d = detail ?? {};
+  const target = d.scenarioCode && d.modelName ? `${d.scenarioCode} × ${d.modelName}` : d.scenarioCode || d.modelName;
+  const parts = [d.query ? `"${d.query}"` : d.collection, target, d.attemptId ? `#${d.attemptId}` : undefined, d.title].filter(Boolean);
+  return parts.length ? `${toolLabel(name)} · ${parts.join(' · ')}` : toolLabel(name);
+}
 
 export function toolLabel(name: string): string {
   return LABELS[name] ?? name.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase());

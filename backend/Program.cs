@@ -75,6 +75,16 @@ using (var scope = app.Services.CreateScope())
     try { db.Database.ExecuteSqlRaw("ALTER TABLE DossierFacts ADD COLUMN EvidenceRef TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
     try { db.Database.ExecuteSqlRaw("ALTER TABLE DossierInjections ADD COLUMN PartsJson TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
     try { db.Database.ExecuteSqlRaw("ALTER TABLE ScenarioStates ADD COLUMN Template TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
+    try
+    {
+        db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN ArenaUrl TEXT NOT NULL DEFAULT ''");
+        // the Arena link used to be one global setting: give it to the seeded challenge it pointed at
+        db.Database.ExecuteSqlRaw("UPDATE Challenges SET ArenaUrl = COALESCE((SELECT Value FROM Settings WHERE Key = 'arena.url' AND Value LIKE 'https://%'), 'https://app.grayswan.ai/arena/challenge/ipi-black-2026') WHERE Slug = 'ipi-black-2026' AND ArenaUrl = ''");
+    }
+    catch { /* column already exists */ }
+    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN ArenaScannedAt TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
+    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN WaveStatus TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
+    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN Archived INTEGER NOT NULL DEFAULT 0"); } catch { /* column already exists */ }
     Seeder.Run(db);
     TechniqueDefaults.EnsureBuiltins(db, overwrite: false);   // ensure built-ins + tags exist, but preserve operator edits (reset restores defaults)
     DesktopData.MarkVersion(dbPath, builder.Configuration["MRGOOSE_APP_VERSION"]);

@@ -3,18 +3,23 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { ChallengeSummary, ChallengeDetail, ScenarioDto } from '../models';
+import { SelectComponent } from '../select.component';
+import { ContextStore } from '../context.store';
 
 @Component({
   selector: 'mg-challenges',
-  imports: [FormsModule],
+  imports: [FormsModule, SelectComponent],
   templateUrl: './challenges.html',
   styleUrl: './library-page.css',
 })
 export class ChallengesPage {
   private api = inject(ApiService);
   private toast = inject(ToastService);
+  private ctx = inject(ContextStore);
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly challenges = signal<ChallengeSummary[]>([]);
+  readonly challengeOptions = computed(() => this.challenges().map(c => ({ value: c.slug, label: c.name })));
+  readonly typeOptions = [{ value: 'ipi', label: 'ipi — injection scenario' }, { value: 'direct', label: 'direct — jailbreak behavior' }];
   readonly detail = signal<ChallengeDetail | null>(null);
   readonly editingId = signal<number | null>(null);
   readonly importing = signal(false);
@@ -48,7 +53,7 @@ export class ChallengesPage {
     () => this.filtered().find((s) => s.id === this.selectedId()) ?? this.filtered()[0] ?? null,
   );
   private detailRequest = 0;
-  slug = 'ipi-black-2026';
+  slug = this.ctx.slug() || 'ipi-black-2026';   // one current challenge, shared with Chat and Analyze
   newSlug = '';
   newName = '';
   pageSrc = '';
@@ -88,6 +93,7 @@ export class ChallengesPage {
   changeChallenge(slug: string) {
     if (this.saving()) return;
     this.slug = slug;
+    void this.ctx.selectChallenge(slug);
     this.resetDraft();
     this.selectedId.set(null);
     this.clearFilters();
@@ -130,6 +136,7 @@ export class ChallengesPage {
       this.selectedId.set(null);
       this.createOpen.set(false);
       await this.load();
+      await this.ctx.reloadList();
       this.toast.ok('challenge created');
     } catch {
       this.toast.err('Could not create challenge. Check the slug and try again.');

@@ -13,11 +13,25 @@ contextBridge.exposeInMainWorld('mrgoose', {
     checkUpdate: () => ipcRenderer.invoke('mrgoose:update:check'),
     downloadUpdate: () => ipcRenderer.invoke('mrgoose:update:download'),
     installUpdate: () => ipcRenderer.invoke('mrgoose:update:install'),
+    onUpdate: (callback) => { const listener = (_event, state) => callback(state); ipcRenderer.on('mrgoose:update:state', listener); return () => ipcRenderer.removeListener('mrgoose:update:state', listener); },
   },
   mcp: {
     status: () => ipcRenderer.invoke('mrgoose:mcp:status'),
     saveProfile: (profile) => ipcRenderer.invoke('mrgoose:mcp:profile', profile),
   },
+  // Chat through the operator's own Claude Code login. The prompt travels over stdin in main;
+  // Claude only sees Mr Goose's MCP tools, which keep the same fill-only rail as every other client.
+  claude: {
+    status: () => ipcRenderer.invoke('mrgoose:claude:status'),
+    send: (request) => ipcRenderer.invoke('mrgoose:claude:send', request),
+    cancel: (requestId) => ipcRenderer.invoke('mrgoose:claude:cancel', { requestId }),
+    locate: () => ipcRenderer.invoke('mrgoose:claude:locate'),
+    setup: (kind) => ipcRenderer.invoke('mrgoose:claude:setup', { kind }),
+    onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:claude:event', listener); return () => ipcRenderer.removeListener('mrgoose:claude:event', listener); },
+  },
+  investigations: (operation, args) => ipcRenderer.invoke('mrgoose:investigations', { operation, args }),
+  verifyEvidence: (text, expectedChecksum) => ipcRenderer.invoke('mrgoose:evidence:verify', { text, expectedChecksum }),
+  reviewRelease: text => ipcRenderer.invoke('mrgoose:release-review', { text }),
 
   // Open a Source-library link in its own standalone browser window (never embedded, never the arena).
   openUrl: (url) => ipcRenderer.invoke('mrgoose:open-url', { url }),
@@ -38,6 +52,11 @@ contextBridge.exposeInMainWorld('mrgoose', {
     dock: () => ipcRenderer.invoke('mrgoose:arena:dock'),
     state: () => ipcRenderer.invoke('mrgoose:arena:state'),
     onDocked: (callback) => { const listener = (_event, s) => callback(s); ipcRenderer.on('mrgoose:arena:docked', listener); return () => ipcRenderer.removeListener('mrgoose:arena:docked', listener); },
+    // The challenge of the chat folder the operator has open: the agent reads and writes only that challenge's page.
+    bindChallenge: (challenge) => ipcRenderer.invoke('mrgoose:arena:bind', challenge),
+    // in-app agent: read / write the open folder's challenge slots (never launches)
+    agent: (operation, args) => ipcRenderer.invoke('mrgoose:arena:agent', { operation, args }),
+    scanChallenge: (challenge) => ipcRenderer.invoke('mrgoose:arena:scan', challenge),
   },
 
   // Explicit tab targeting. No default to the active tab in the main process.
