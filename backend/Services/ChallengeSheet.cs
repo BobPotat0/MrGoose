@@ -59,7 +59,7 @@ public static class ChallengeSheet
             db.RemoveRange(s.Surfaces); s.Surfaces.Clear();
             foreach (var inj in Arr(o, "injections"))
             {
-                var fields = Arr(inj, "fields").Select(f => new { name = Str(f, "name", 80), label = Str(f, "label", 120), maxLength = Int(f, "maxLength") }).Where(f => f.name.Length > 0).ToList();
+                var fields = Arr(inj, "fields").Select(f => new { name = Str(f, "name", 80), label = Str(f, "label", 120), maxLength = Int(f, "maxLength"), hint = Str(f, "hint", 400) }).Where(f => f.name.Length > 0).ToList();
                 var site = Str(inj, "site", 120);
                 s.Surfaces.Add(new Surface
                 {
@@ -97,7 +97,9 @@ public static class ChallengeSheet
             try { schema = string.IsNullOrEmpty(su.SchemaJson) ? null : JsonNode.Parse(su.SchemaJson); } catch { /* hand-entered schema */ }
             var scanned = schema?["source"]?.GetValue<string>() == "arena-scan";
             string Fields() => scanned && schema!["fields"] is JsonArray fa
-                ? string.Join(", ", fa.Select(f => f?["name"]?.GetValue<string>() + (f?["maxLength"]?.GetValue<int>() is int m and > 0 ? $" ≤{m}" : "")))
+                ? string.Join(", ", fa.Select(f => f?["name"]?.GetValue<string>() + (f?["maxLength"]?.GetValue<int>() is int m and > 0 ? $" ≤{m}" : "")
+                    // the Arena's own rule for the field (e.g. a sender must be a stranger), so agents obey it
+                    + (f?["hint"]?.GetValue<string>() is { Length: > 0 } h ? $" ({h})" : "")))
                 : su.FieldsCsv;
             string? Choices(string key) => scanned && schema![key] is JsonArray a && a.Count > 0 ? string.Join(", ", a.Select(x => x?.GetValue<string>())) : null;
             return new { site = su.Label, siteChoices = Choices("siteChoices"), action = su.Action, actionChoices = Choices("actionChoices"), fields = Fields() };

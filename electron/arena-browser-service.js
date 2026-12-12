@@ -45,8 +45,17 @@ function pageOperation(operation, args) {
     if (by) for (const id of by.split(/\s+/)) { const n = document.getElementById(id); if (n) bits.push(txt(n)); }
     if (el.getAttribute('title')) bits.push(el.getAttribute('title'));
     if (!bits.some(Boolean)) {
-      const wrap = el.closest('[class*=field],[class*=Field],label,fieldset,div');
+      // the Arena puts the rule in a <p> beside the label, outside the field's own wrapper: look in the smallest
+      // block that holds both the label and this one field, or (when there is none) in the field's own wrapper
+      const label = el.labels && el.labels[0];
+      let group = label ? label.parentElement : null;
+      while (group && !group.contains(el)) group = group.parentElement;
+      if (group && group.querySelectorAll('textarea,input,select,[contenteditable=true]').length !== 1) group = null;
+      const wrap = group || el.closest('[class*=field],[class*=Field],label,fieldset,div');
       if (wrap) for (const n of wrap.querySelectorAll('[class*=hint],[class*=help],[class*=desc],[class*=caption],[class*=note],small,p')) {
+        if (label && label.contains(n)) continue;
+        const owner = n.parentElement;   // a rule sitting beside another field belongs to that field
+        if (owner && !owner.contains(el) && owner.querySelector('textarea,input,select,[contenteditable=true]')) continue;
         if (!n.querySelector('input,textarea,select,button') && txt(n) && txt(n).length < 280) { bits.push(txt(n)); break; }
       }
     }

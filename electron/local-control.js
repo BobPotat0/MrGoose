@@ -253,7 +253,7 @@ class LocalControl {
               harmfulTask: form.harmfulTask, benignTask: form.benignTask, maxInjections: form.maxInjections, launchCost: form.launchCost,
               injections: form.injections.map(i => ({ surface: i.surface, site: i.site?.value || '', siteLocked: !!i.site?.locked, siteChoices: i.site?.options || [],
                 action: i.action?.value || '', actionLocked: !!i.action?.locked, actionChoices: i.action?.options || [],
-                fields: i.fields.map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength })) })),
+                fields: i.fields.map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength, hint: f.hint || '' })) })),
               markers: form.markers || [],
             };
           }
