@@ -6,6 +6,7 @@ module.exports = {
   directories: { output: 'release' },
   asar: true,
   files: ['package.json', 'electron/**/*', 'mcp/catalog.cjs', 'mcp/server.cjs'],
+  extraFiles: ['LICENSE', 'NOTICE'],
   extraResources: [
     { from: `build/backend/${rid}`, to: 'backend', filter: ['**/*', '!**/*.db*', '!**/*.pdb', '!**/appsettings.Development.json'] },
     { from: 'client/dist/client/browser', to: 'client' },

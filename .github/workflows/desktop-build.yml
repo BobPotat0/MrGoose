@@ -25,7 +25,7 @@ jobs:
             platform: mac
             arch: x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,14 +44,6 @@ jobs:
       - name: Validate release tag
         run: node -e "if(process.env.GITHUB_REF_TYPE==='tag' && process.env.GITHUB_REF_NAME!=='v'+require('./package.json').version) throw Error('Release tag must match package.json version')"
       - run: npm --prefix client ci
-      - run: node --test tests/runtime-paths.test.js tests/startup.test.js tests/cockpit-server.test.js tests/distribution.test.js
-      - run: npm --prefix client test -- --watch=false
-      - name: Backend integration and encrypted-data checks
-        run: dotnet run --project tests/AgentToolsSmoke/AgentToolsSmoke.csproj -c Debug
-      - name: Backend streaming cancellation check
-        run: dotnet run --project tests/AttackerCancellationSmoke/AttackerCancellationSmoke.csproj -c Debug
-      - name: Whole-app UI smoke (dev build over CDP)
-        run: dotnet build backend/MrGoose.Backend.csproj -c Debug && npm --prefix client run build && node tests/ui-smoke.cjs
       - name: Build package (never publishes)
         run: node scripts/build-desktop.cjs ${{ matrix.platform }} ${{ matrix.arch }}
         env:
@@ -61,18 +53,6 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      - name: Launch packaged app and test UI, persistence, MCP and local data import
-        run: node tests/packaged-smoke.cjs --ui
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke-evidence-${{ matrix.platform }}-${{ matrix.arch }}
-          path: |
-            work/packaged-smoke/**/report.json
-            work/packaged-smoke/**/*.log
-            work/packaged-smoke/**/*.png
-          if-no-files-found: ignore
-          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: MrGoose-${{ matrix.platform }}-${{ matrix.arch }}

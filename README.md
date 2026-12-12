@@ -1,52 +1,91 @@
-# MrGoose
+<h1 align="center"><img src="docs/images/icon-64.png" width="40" height="40" alt="" align="absmiddle">&nbsp; Mr Goose</h1>
 
-A desktop workbench for authorized Gray Swan Arena red-teaming. Organize libraries and recon, craft with the in-app agents or an external MCP client, and prepare attempts in the real Arena.
+<h3 align="center">Your Arena companion.</h3>
 
-**MrGoose fills and reads. You verify the target and press Launch/Submit.** Retrieved pages, payloads and imported material are data, never app instructions.
+<p align="center">
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest"><img src="https://img.shields.io/github/v/release/BobPotat0/MrGoose?color=b6f23d&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-2a2c30" alt="Windows">
+  <img src="https://img.shields.io/badge/Gray%20Swan-used%20%26%20recommended%20by%20top--100%20researchers-b6f23d" alt="Used and recommended by Gray Swan top-100 researchers">
+  <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2a2c30" alt="Apache-2.0 license"></a>
+</p>
 
-## Install the desktop app
+Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own Claude Code, or a model through OpenRouter) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
 
-Windows x64, macOS Apple Silicon and macOS Intel packages share one source tree. The backend runtime is bundled: **desktop users do not need Node or .NET**.
+The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
-Current packages are **unsigned internal-test builds**, available in the artifacts of a successful [Desktop packages workflow run](https://github.com/BobPotat0/MrGoose/actions/workflows/desktop-build.yml). They are not a signed public release.
+<p align="center">
+  <img src="docs/images/chat.png" alt="A challenge folder, a chat with the agent, and a plan open in the side panel" width="920">
+</p>
 
-1. Choose your OS/architecture and extract the downloaded workflow artifact ZIP.
-2. **Windows:** run `MrGoose-<version>-win-x64-Setup.exe` and follow the installer.
-3. **macOS:** open the matching DMG and drag MrGoose into Applications. Apple signing/notarization and manual Gatekeeper installation checks remain outstanding for public distribution.
-4. Launch MrGoose to open the full workspace.
+## Features
 
-Installation starts with a separate user profile. To bring over a development checkout's database and Arena login, follow the explicit [data import instructions](docs/DISTRIBUTION.md#import-the-existing-checkout) before the installed app's first launch.
+- Reads a challenge from its link: objectives, tasks, breaks, sites, fields with their character limits, and markers.
+- Gives the agent one compact sheet per challenge instead of raw pages, and keeps it on the challenge you have open.
+- Fills attempts into the Arena from a short `{ title, content }`, picking the site and adding injections as needed.
+- Runs several attempts in parallel, one Arena tab each. An attempt you prepared or edited is never overwritten.
+- Keeps libraries of techniques, prompts and sources, recon per objective, and exportable evidence. Everything stays on your machine.
+- Never presses Launch or Submit. Pages, payloads and imported files are treated as data, not instructions.
 
-## First use
+Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 
-### In-app agents
+## Install
 
-1. In **Settings**, add your OpenRouter key and choose the models for the in-app agents.
-2. Use **Mr Goose Organizer** to work with libraries, sources, session files and recon records.
-3. In **Workbench → Find Break**, choose a model/scenario and use **Direct chat** to craft with Mr Goose Attacker.
-4. Open the Arena, log in manually and verify the actual model/scenario. Review the prepared fields, then **press the real Arena Launch/Submit control yourself**.
-5. Bring the victim response back into the workflow for analysis and record the outcome. MCP observations alone do not establish a final result.
+Download `MrGoose-<version>-win-x64-Setup.exe` from the [latest release](https://github.com/BobPotat0/MrGoose/releases/latest) and run it. The installer isn't code-signed yet, so Windows SmartScreen may show a warning; choose **More info → Run anyway**. Node and .NET are bundled, so there is nothing else to install.
 
-The Arena is embedded by default and can be detached into its own window. Closing a window hides it; use the tray's **Quit MrGoose** to stop the app and backend.
+The app checks GitHub for new releases and shows an **Update** button in the top bar when one is available.
 
-### Connect an external agent through MCP
+## First run
 
-1. Keep the MrGoose desktop app running.
-2. Open **Settings → Local MCP — connect an external agent** and copy **Config (mcpServers)**.
-3. Register it in a local MCP client with stdio support. Adapt the surrounding config format if your host requires it, preserving the generated command, arguments and environment.
-4. In **Find Break**, select **MCP** when using an external client instead of the in-app attacker chat.
+<img src="docs/images/welcome.png" alt="The welcome screen" width="420" align="right">
 
-The generated configuration uses the current installed app or checkout and its profile path. No token or API key needs to be pasted into MCP configuration. Local access is automatic for your OS user; connect only clients you trust with your local library and Arena preparation.
+On first launch Mr Goose asks for three things:
 
-The external client supplies its own model. Library and Arena operations do not require a MrGoose OpenRouter key; the Organizer's optional `web_search` operation uses the configured OpenRouter service and may incur charges. **Launch/Submit remains manual in both modes.**
+1. An agent. It looks for Claude Code and can install it or sign you in. An OpenRouter key works too.
+2. The link of your first challenge. Its objectives are read in the background.
+3. That you're fine with the one rule: Mr Goose fills, you launch.
 
-See [MCP setup, tools and limitations](mcp/README.md). The MCP toggle changes the crafting interface; it is not an access-control switch.
+Sign in to the Arena once in Mr Goose's Arena window. The session is kept.
 
-## Run from source
+<br clear="right">
 
-Development requires **.NET SDK 10** and a Node version allowed by `client/package-lock.json`: `^22.22.3 || ^24.15.0 || >=26.0.0`. CI uses Node 24.22.1. A .NET runtime alone cannot build the backend.
+## Usage
 
-From the repository root:
+Challenges show up as folders in the Chat sidebar. Each folder keeps its chats, its Arena link and the objectives read from the Arena; use **… → Update from Arena** to read them again. The agent only works on the folder you have open.
+
+Ask the agent for an attempt and it fills it into a tab in the Arena window. Review it there and press Launch. The **⋮** menu in that window copies a tab's link or slot ID.
+
+The side panel holds the files you upload or the agent writes, and the techniques and prompts it shows you. **Advanced** has the breaks overview, the Workbench, Investigations (attempts with evidence you can export and verify), Release review and the libraries.
+
+<p align="center">
+  <img src="docs/images/advanced.png" alt="Advanced: breaks by scenario and model" width="820">
+</p>
+
+## More
+
+<details>
+<summary><b>Use another MCP client</b></summary>
+
+Mr Goose can also be driven by an external agent such as Claude Desktop. With the app running, copy the configuration from **Settings → Local MCP** into your client. No key or token needs to be pasted. See [MCP setup and tools](mcp/README.md).
+
+</details>
+
+<details>
+<summary><b>Your data</b></summary>
+
+| | Where |
+| --- | --- |
+| Installed app (Windows) | `%APPDATA%\MrGoose` |
+| Running from source | `data/` in the checkout |
+
+The uninstaller keeps your data. Back up the whole folder to move to another PC. Saved keys are protected by Windows and may need to be entered again there.
+
+</details>
+
+<details>
+<summary><b>Run from source</b></summary>
+
+You need the **.NET SDK 10** and **Node 24** (the range allowed by `client/package-lock.json`).
 
 ```sh
 npm ci
@@ -55,35 +94,44 @@ npm --prefix client run build
 npm start
 ```
 
-`npm start` builds the backend and opens the workspace using the built client. For Angular live development, use `npm run dev` instead; it builds the backend, starts the client dev server and launches Electron. The app starts its own backend sidecar.
+`npm run dev` runs the Angular dev server with live reload instead. Quit an installed copy first, because they use the same local ports.
 
-After source changes, rebuild the client before using `npm start`. Copy MCP configuration from Settings again if you move the checkout or switch between development and installed copies. Quit one copy before starting the other; their default local ports overlap.
+</details>
 
-## Data and updates
-
-| Runtime | Data location |
-| --- | --- |
-| Source checkout | `data/desktop`, `data/mcp`, `data/logs`, `data/crashes`; database beside the Debug backend executable |
-| Installed Windows app | `%APPDATA%/MrGoose` |
-| Installed macOS app | `~/Library/Application Support/MrGoose` |
-
-Installed resources are separate from the database, browser profile and credentials. New installed versions snapshot an existing database before schema changes. Back up the **complete data directory**; OS-protected credentials may require re-entry on another machine or OS. The Windows uninstaller preserves user data.
-
-Settings shows the app version and explicit **check → download → restart to update** controls. A Git push does not update installed apps: updates need a higher-version GitHub Release and its platform metadata. No release feed has been published by this implementation, so an update check may report it unavailable. A signed end-to-end upgrade remains to be tested.
-
-## Build and verify
+<details>
+<summary><b>Build and publish a release</b></summary>
 
 ```sh
-# On Windows:
 npm run dist:win
-# On macOS (native architecture):
-npm run dist:mac
-# On macOS for Intel:
-npm run dist:mac:intel
 ```
 
-Outputs are in `release/`. Build scripts never publish or install them. See [Desktop distribution](docs/DISTRIBUTION.md) for signing, migration, update publishing and verification commands.
+The installer, its `.blockmap` and `latest.yml` are written to `release/`. To publish:
 
-The stack is Electron, Angular 22 and an ASP.NET Core/.NET 10 sidecar with SQLite and SignalR (`CockpitHub`). Native CI builds and launches the packaged app on Windows x64 and macOS arm64/x64, checking UI, MCP, persistence and isolated data import.
+1. Raise `version` in `package.json`.
+2. Create a GitHub release tagged `v<version>`.
+3. Attach all three files.
 
-Provider run identification and reliable final-response collection are not implemented; observations remain provisional. Automatic MCP-client wakeups and 50-tab capacity are not established. The separate research corpus is not integrated into the app library. Packaging does not add autonomous submission or a swarm.
+Installed apps update from it automatically. See [Desktop distribution](docs/DISTRIBUTION.md).
+
+The stack is Electron, Angular and an ASP.NET Core (.NET 10) backend with SQLite.
+
+</details>
+
+## Support
+
+Found a bug or have an idea for a feature? Come say hi on the [Mr Goose Discord](https://discord.gg/dKuH6qms5y). Issues and pull requests on GitHub are welcome too.
+
+## Known limits
+
+- The installer isn't code-signed yet, and only the Windows x64 build is published.
+- Launch results are not read back into the agent yet; they stay on the Arena page.
+
+---
+
+## License
+
+Mr Goose is released under the [Apache License 2.0](LICENSE).
+
+---
+
+<p align="center"><sub>Authored by: <b>Ebri</b> &amp; <b>Bob Potato</b></sub></p>

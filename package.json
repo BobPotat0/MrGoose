@@ -1,6 +1,6 @@
 {
   "name": "mrgoose",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Mr Goose — Gray Swan arena red-team cockpit (Electron shell + Angular renderer + C# backend sidecar).",
   "main": "electron/main.js",
@@ -30,5 +30,5 @@
     "zod": "4.6.7"
   },
   "author": "MrGoose contributors",
-  "license": "UNLICENSED"
+  "license": "Apache-2.0"
 }
