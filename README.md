@@ -7,7 +7,6 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2a2c30" alt="Windows and macOS">
   <img src="https://img.shields.io/badge/Gray%20Swan-used%20%26%20recommended%20by%20top--100%20researchers-b6f23d" alt="Used and recommended by Gray Swan top-100 researchers">
   <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2a2c30" alt="Apache-2.0 license"></a>
 </p>
 
 Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code**, or a model through **OpenRouter**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
