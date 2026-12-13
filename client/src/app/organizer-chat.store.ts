@@ -1,10 +1,10 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { BackendService, ChatMsg } from './backend.service';
-import { ClaudeEvent, OrganizerFileInfo } from './models';
+import { ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
 import { ArenaService } from './arena.service';
 import { ToastService } from './toast.service';
 import { ContextStore } from './context.store';
-import { AgentConversation, readAgentHistory, sessionTitle, ViewItem } from './organizer-chat-history';
+import { AgentConversation, ConfirmState, readAgentHistory, sessionTitle, ViewItem } from './organizer-chat-history';
 import { toolDetail, toolLabel, toolLine } from './tool-labels';
 export type { ViewItem } from './organizer-chat-history';
 
@@ -33,13 +33,27 @@ export class OrganizerChatStore {
   /** Claude Code session the active chat continues (empty until Claude has answered once). */
   private claudeSession = '';
   private claudeRequest: string | null = null;
-  /** One chat line after a turn that filled or opened something in the Arena browser. */
-  private arenaLine(tools: string[], title = '') {
+  /** Chat lines after a turn that filled or opened something in the Arena browser: one per try written, so each can
+   *  jump to its own tab. */
+  private arenaLine(tools: string[], writes: WrittenTry[] = []) {
+    if (writes.length) { this.view.update(v => [...v, ...writes.map(w => this.filledLine(w))]); return; }
     const filled = tools.some(t => ['attempt_prepare', 'arena_fill', 'arena_write'].includes(t));
     const opened = tools.some(t => ['arena_open_tab', 'attempt_present'].includes(t));
     if (!filled && !opened) return;
-    this.view.update(v => [...v, { type: 'arena', text: filled ? `Filled in the Arena${title ? ' · ' + title : ''} · not launched` : 'Opened in the Arena' }]);
+    this.view.update(v => [...v, { type: 'arena', text: filled ? 'Filled in the Arena · not launched' : 'Opened in the Arena' }]);
   }
+  private filledLine(w: WrittenTry): ViewItem {
+    const text = ['Filled in the Arena', w.code, w.title, w.slot, 'not launched'].filter(Boolean).join(' · ');
+    return { type: 'arena', text, ...(w.tab ? { tab: w.tab } : {}), ...(w.slot ? { slot: w.slot } : {}), ...(w.tryId ? { tryId: w.tryId } : {}) };
+  }
+
+  /** Bring the Arena forward on the tab this line filled. A closed tab only shows the Arena. */
+  async showTab(item: ViewItem) {
+    if (item.tab && (await this.arena.list()).some(t => t.id === item.tab)) await this.arena.select(item.tab);
+    else if (item.tab) this.toast.info(`That tab${item.slot ? ' (' + item.slot + ')' : ''} is closed`);
+    await this.arena.show();
+  }
+
 
   /** The Claude model that actually answered the last turn (reported by Claude Code). */
   readonly claudeModelUsed = signal('');
@@ -53,6 +67,39 @@ export class OrganizerChatStore {
     });
     // register the page-action handler once (persists for the app lifetime)
     this.backend.onOrganizerPageAction((a) => this.handlePageAction(a));
+    // "Delete X?" cards: from local control (Claude, other MCP clients) and from the in-app agent's hub
+    window.mrgoose?.confirm?.onAsk(card => this.askConfirm(card, 'claude'));
+    window.mrgoose?.confirm?.onClosed(v => this.closeConfirm(v.id, v.answer === 'expired' ? 'expired' : 'stopped'));
+    this.backend.onOrganizerConfirm(card => this.askConfirm(card, 'app'), v => this.closeConfirm(v.id, v.answer === 'expired' ? 'expired' : 'stopped'));
+  }
+
+  /** An agent wants to remove data: a card in the chat waits for the operator. Nothing is removed until Delete. */
+  private askConfirm(card: ConfirmRequest, via: 'claude' | 'app') {
+    if (!card?.id || this.view().some(v => v.confirm?.id === card.id)) return;
+    const text = `${card.action}${card.subject ? ' ' + card.subject : ''}`;
+    this.view.update(v => [...v, { type: 'confirm', text, confirm: { id: card.id, via, action: card.action || 'Delete', subject: card.subject || '', what: card.what || '',
+      reason: (card.reason || '').slice(0, 300), state: 'pending' } }]);
+    this.save();
+  }
+
+  /** The operator's answer on a card (Keep it / Delete), or the turn ending while it waits. */
+  answerConfirm(id: string, answer: 'approved' | 'declined' | 'stopped') {
+    const item = this.view().find(v => v.confirm?.id === id && v.confirm.state === 'pending');
+    if (!item?.confirm) return;
+    if (item.confirm.via === 'claude') void window.mrgoose?.confirm?.answer(id, answer);
+    else this.backend.organizerConfirmResult(id, answer);
+    this.closeConfirm(id, answer);
+  }
+
+  private closeConfirm(id: string, state: ConfirmState) {
+    let changed = false;
+    this.view.update(v => v.map(x => x.confirm?.id === id && x.confirm.state === 'pending' ? (changed = true, { ...x, confirm: { ...x.confirm, state } }) : x));
+    if (changed) this.save();
+  }
+
+  /** A turn that ends leaves no card waiting: whatever is still pending is answered "stopped". */
+  private stopPendingConfirms() {
+    for (const v of this.view()) if (v.confirm?.state === 'pending') this.answerConfirm(v.confirm.id, 'stopped');
   }
 
   /** Start a chat in a challenge folder (`''` = outside any challenge); defaults to the current folder. */
@@ -122,6 +169,10 @@ export class OrganizerChatStore {
         if (!s.titleSource && oldAutoTitle && s.title === oldAutoTitle) {
           next = { ...next, title: sessionTitle(s.updatedAt), titleSource: 'auto' }; changed = true;
         }
+        if (next.view.some(v => v.confirm?.state === 'pending')) {   // the app closed while a card waited: nothing was removed
+          next = { ...next, view: next.view.map(v => v.confirm?.state === 'pending' ? { ...v, confirm: { ...v.confirm, state: 'stopped' as const } } : v) };
+          changed = true;
+        }
         if (s.running) {
           next = { ...next, running: false, view: [...next.view,
             { type: 'tool', text: 'Response interrupted when the app closed. Partial output has been retained; tool actions may already have completed. Check before retrying.' }] };
@@ -178,7 +229,7 @@ export class OrganizerChatStore {
       this.convo,
       (tok) => { full += tok; this.appendAsst('text', tok); },
       (name, args) => { if (name !== 'arena_write') tools.push(name);   /* a write adds its Arena line itself, once it worked */ this.view.update(v => [...v, { type: 'tool', text: toolLine(name, toolDetail(args)) }]); this.save(); },
-      (ok) => { this.filesRevision.update(n => n + 1); this.streaming.set(false); if (full) this.convo.push({ role: 'assistant', content: full }); this.arenaLine(tools); this.save(); if (!ok) this.toast.err('agent failed — check connection and OpenRouter settings'); },
+      (ok) => { this.stopPendingConfirms(); this.filesRevision.update(n => n + 1); this.streaming.set(false); if (full) this.convo.push({ role: 'assistant', content: full }); this.arenaLine(tools); this.save(); if (!ok) this.toast.err('agent failed — check connection and OpenRouter settings'); },
       (tok) => this.appendAsst('reasoning', tok),
       (rows) => { this.view.update(v => [...v, { type: 'techniques', text: 'Technique library', techniques: rows }]); this.save(); },
       (file) => this.recordFile(file),
@@ -203,16 +254,17 @@ export class OrganizerChatStore {
     this.claudeRequest = requestId;
     let full = '';
     const tools: string[] = [];
-    let written = '';   // title of the last try written into the Arena this turn
+    const writes: WrittenTry[] = [];   // tries written into the Arena this turn
     const calls = new Map<string, { name: string; label: string }>();   // tool calls awaiting their result
     await new Promise<void>(resolve => {
       let finished = false;
       let off: () => void = () => {};
       const finish = (ok: boolean, message?: string) => {
         if (finished) return; finished = true; off();
+        this.stopPendingConfirms();
         if (!ok && message) this.appendAsst('text', (full ? '\n\n' : '') + message);
         if (full) this.convo.push({ role: 'assistant', content: full });
-        this.arenaLine(tools, written);
+        this.arenaLine(tools, writes);
         this.claudeRequest = null; this.streaming.set(false); this.filesRevision.update(n => n + 1); this.save();
         resolve();
       };
@@ -223,11 +275,11 @@ export class OrganizerChatStore {
         else if (e.type === 'toolResult') {
           // the Arena line only counts calls that worked: a refused arena_write must not read "Filled"
           const call = calls.get(e.id); if (!call) return;
-          if (e.ok) { tools.push(call.name); if (call.name === 'arena_write' && call.label) written = call.label; }
+          if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena }); }
         }
         else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const label = e.detail?.title || '';
           // no id (older events): counted as before
-          if (e.id) calls.set(e.id, { name, label }); else { tools.push(name); if (name === 'arena_write' && label) written = label; }
+          if (e.id) calls.set(e.id, { name, label }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: label || undefined }); }
           this.view.update(v => [...v, { type: 'tool', text: toolLine(name, e.detail) }]); this.save(); }
         else if (e.type === 'thinking') this.appendAsst('reasoning', e.text);
         else if (e.type === 'done') { if (e.sessionId) this.claudeSession = e.sessionId; finish(e.ok, e.ok ? undefined : (e.message || 'Claude stopped with an error.')); }
@@ -239,7 +291,7 @@ export class OrganizerChatStore {
   }
 
   /** Stop the running Claude turn (the process is ended in the desktop app). */
-  stopClaude() { if (this.claudeRequest) void window.mrgoose?.claude?.cancel(this.claudeRequest); }
+  stopClaude() { this.stopPendingConfirms(); if (this.claudeRequest) void window.mrgoose?.claude?.cancel(this.claudeRequest); }
 
   toggleReasoning(i: number) { this.view.update(v => { const a = [...v]; if (a[i]) a[i] = { ...a[i], reasoningOpen: !a[i].reasoningOpen }; return a; }); }
 
@@ -261,15 +313,17 @@ export class OrganizerChatStore {
     let res: any;
     try {
     if (['arena_read', 'arena_snapshot'].includes(a.name) && !args.tabId) throw new Error('Explicit tabId required');
-    if (a.name === 'arena_form' || a.name === 'arena_write') {
+    if (a.name === 'arena_form' || a.name === 'arena_write' || a.name.startsWith('env_')) {
       const agent = window.mrgoose?.tabs?.agent;
       if (!agent) throw new Error('The Arena tools need the desktop app');
       const call: any = { ...args };
       for (const k of Object.keys(call)) if (call[k] === '' || call[k] === null) delete call[k];   // models send empty optionals
       if (a.name === 'arena_write' && typeof call.content === 'string' && /^\s*[\[{]/.test(call.content)) { try { call.content = JSON.parse(call.content); } catch { /* plain text that starts with a bracket */ } }
-      const r = await agent(a.name, call);
+      const r = await agent(a.name as Parameters<typeof agent>[0], call);
       res = r.ok ? { ok: true, note: JSON.stringify(r.value) } : { ok: false, note: `${r.code}: ${r.note || ''}`.trim() };
-      if (r.ok && a.name === 'arena_write') this.view.update(v => [...v, { type: 'arena', text: `Filled in the Arena${r.value?.title ? ' · ' + r.value.title : ''} · not launched` }]);
+      if (r.ok && a.name === 'arena_write') { const w = r.value || {};
+        this.view.update(v => [...v, this.filledLine({ title: typeof w.title === 'string' ? w.title : undefined, tab: typeof w.arenaTab === 'string' ? w.arenaTab : undefined,
+          slot: typeof w.slot === 'string' ? w.slot : undefined, tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined, code: typeof w.tryCode === 'string' ? w.tryCode : undefined })]); }
     }
     else if (a.name === 'arena_open_tab') { const id = await this.arena.create(args.url); res = { ok: !!id, note: id ? `opened ${id}` : 'failed' }; }
     else if (a.name === 'arena_read') res = await this.arena.read(args.selector, args.tabId);

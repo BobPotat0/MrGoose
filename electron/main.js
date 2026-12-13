@@ -138,6 +138,7 @@ function registerBridge() {
   handle('mrgoose:claude:send', request => claude.send(request));
   handle('mrgoose:claude:cancel', ({ requestId }) => claude.cancel(requestId));
   handle('mrgoose:claude:setup', ({ kind }) => claude.openSetup(kind));
+  handle('mrgoose:confirm:answer', ({ id, answer }) => answerOperator({ id: String(id || ''), answer: String(answer || '') }));
   // The operator points Mr Goose at their Claude Code (e.g. a portable install) with a file picker.
   handle('mrgoose:claude:locate', async () => {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate Claude Code', properties: ['openFile'],
@@ -161,7 +162,7 @@ function registerBridge() {
   });
   // the in-app (OpenRouter) agent's Arena tools: the same slot-safe path Claude uses over MCP
   handle('mrgoose:arena:agent', async ({ operation, args }) => {
-    if (!['arena_form', 'arena_write'].includes(operation)) return { ok: false, code: 'UNKNOWN_OPERATION' };
+    if (!['arena_form', 'arena_write', 'env_open', 'env_read', 'env_click', 'env_save'].includes(operation)) return { ok: false, code: 'UNKNOWN_OPERATION' };
     if (!control) return { ok: false, code: 'CONTROL_UNAVAILABLE' };
     try { return { ok: true, value: await control.executeDesktop(operation, args) }; }
     catch (error) { return { ok: false, code: error.code || 'CONTROL_FAILED', note: error.code ? error.message : 'The Arena tool failed.' }; }
@@ -191,13 +192,39 @@ function registerBridge() {
   });
 }
 
+// "Delete X?" cards: local control asks before any agent's tool removes data, and waits for the operator's click.
+const confirmations = new Map();
+const CONFIRM_TIMEOUT = 10 * 60 * 1000;
+function askOperator(card) {
+  return new Promise(resolve => {
+    if (!mainWindow || mainWindow.isDestroyed()) return resolve('unavailable');
+    const id = randomUUID();
+    const timer = setTimeout(() => {
+      confirmations.delete(id);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:confirm:closed', { id, answer: 'expired' });
+      resolve('expired');
+    }, CONFIRM_TIMEOUT);
+    confirmations.set(id, { resolve, timer });
+    mainWindow.webContents.send('mrgoose:confirm:ask', { id, tool: card.tool, action: card.action, subject: card.subject, what: card.what, reason: card.reason });
+  });
+}
+function answerOperator({ id, answer }) {
+  const pending = confirmations.get(id);
+  if (!pending) return false;
+  confirmations.delete(id); clearTimeout(pending.timer);
+  pending.resolve(['approved', 'declined', 'stopped'].includes(answer) ? answer : 'declined');
+  return true;
+}
+
 async function startControl() {
   if (control) return;
   const { LocalControl } = require('./local-control');
-  const candidate = new LocalControl({ directory: runtime.mcp, browser: arena,
+  const { EnvironmentService } = require('./environment-service');
+  const candidate = new LocalControl({ directory: runtime.mcp, browser: arena, environment: new EnvironmentService({ BrowserWindow }),
     runtimePath: process.execPath, adapterPath: runtime.adapter,
     hide: hideArena,
     present: presentArena,
+    confirm: askOperator,
     binding: () => arenaBinding,
     data: async (operation, args) => {
       const response = await fetch(BACKEND_URL + '/api/control/' + operation, { method: 'POST',

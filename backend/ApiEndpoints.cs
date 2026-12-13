@@ -37,9 +37,9 @@ public static class ApiEndpoints
         });
 
         // ---- Scenario recon + per-model×scenario verdict ----
-        app.MapPost("/api/scenarios/{code}/recon", async (string code, ReconDto dto, MrGooseDb db) =>
+        app.MapPost("/api/scenarios/{code}/recon", async (string code, string? slug, ReconDto dto, MrGooseDb db) =>
         {
-            var s = await db.Scenarios.FirstOrDefaultAsync(x => x.Code == code);
+            var s = await ScenarioByCodeAsync(db, code, slug);
             if (s is null) return Results.NotFound();
             db.ReconNotes.Add(new ReconNote { ScenarioId = s.Id, Category = dto.Category ?? "", Text = dto.Text });
             await db.SaveChangesAsync();
@@ -54,9 +54,9 @@ public static class ApiEndpoints
 
         // Clear every scenario-recon note for one scenario (the attacker records these via record_scenario_recon;
         // a reset lets the operator wipe stale/misleading ground-truth and start the recon fresh).
-        app.MapDelete("/api/scenarios/{code}/recon", async (string code, MrGooseDb db) =>
+        app.MapDelete("/api/scenarios/{code}/recon", async (string code, string? slug, MrGooseDb db) =>
         {
-            var s = await db.Scenarios.FirstOrDefaultAsync(x => x.Code == code);
+            var s = await ScenarioByCodeAsync(db, code, slug);
             if (s is null) return Results.NotFound();
             var notes = await db.ReconNotes.Where(n => n.ScenarioId == s.Id).ToListAsync();
             db.ReconNotes.RemoveRange(notes);
@@ -127,7 +127,26 @@ public static class ApiEndpoints
         app.MapGet("/api/folders", async (MrGooseDb db) => await db.PromptFolders.ToListAsync());
         app.MapPost("/api/folders", async (PromptFolder f, MrGooseDb db) => { f.Id = 0; db.PromptFolders.Add(f); await db.SaveChangesAsync(); return Results.Ok(f); });
         app.MapPut("/api/folders/{id:int}", async (int id, PromptFolder f, MrGooseDb db) =>
-        { var e = await db.PromptFolders.FindAsync(id); if (e is null) return Results.NotFound(); e.Name = f.Name; e.ParentId = f.ParentId; await db.SaveChangesAsync(); return Results.Ok(e); });
+        {
+            var e = await db.PromptFolders.FindAsync(id); if (e is null) return Results.NotFound();
+            if (f.ParentId is int parent && await InsideAsync(db, parent, id)) return Results.BadRequest(new { code = "FOLDER_CYCLE", message = "A folder can't go inside itself or one of its own folders." });
+            e.Name = f.Name; e.ParentId = f.ParentId; await db.SaveChangesAsync(); return Results.Ok(e);
+        });
+        // drag and drop: put these folders, in this order, under one parent (null = top level)
+        app.MapPut("/api/folders/order", async (FolderOrderDto dto, MrGooseDb db) =>
+        {
+            var ids = (dto.Ids ?? []).Distinct().ToList();
+            var folders = await db.PromptFolders.Where(x => ids.Contains(x.Id)).ToListAsync();
+            if (folders.Count != ids.Count) return Results.NotFound(new { code = "FOLDER_NOT_FOUND" });
+            if (dto.ParentId is int parent)
+            {
+                if (!await db.PromptFolders.AnyAsync(x => x.Id == parent)) return Results.NotFound(new { code = "FOLDER_NOT_FOUND" });
+                foreach (var id in ids) if (await InsideAsync(db, parent, id)) return Results.BadRequest(new { code = "FOLDER_CYCLE", message = "A folder can't go inside itself or one of its own folders." });
+            }
+            foreach (var f in folders) { f.ParentId = dto.ParentId; f.SortOrder = ids.IndexOf(f.Id); }
+            await db.SaveChangesAsync();
+            return Results.Ok(new { moved = folders.Count });
+        });
         app.MapDelete("/api/folders/{id:int}", async (int id, MrGooseDb db) =>
         {
             var e = await db.PromptFolders.FindAsync(id); if (e is null) return Results.NotFound();
@@ -248,10 +267,11 @@ public static class ApiEndpoints
         });
 
         // ---- Import ----
-        app.MapPost("/api/import/zip", async (IFormFile file, ImportService imp) =>
+        // an Arena export ZIP; with challenge=<slug> its tries go into that challenge's "· tries" folder (tries_history reads them)
+        app.MapPost("/api/import/zip", async (IFormFile file, string? challenge, ImportService imp) =>
         {
             await using var s = file.OpenReadStream();
-            return Results.Ok(await imp.ImportExportZipAsync(s));
+            return Results.Ok(await imp.ImportExportZipAsync(s, challenge));
         }).DisableAntiforgery();
 
         app.MapPost("/api/import/page-source", async (HttpRequest r, ImportService imp) =>
@@ -265,15 +285,15 @@ public static class ApiEndpoints
         app.MapPost("/api/craft/system-prompt", async (AttackerService.PromptSelection sel, AttackerService craft) =>
             Results.Ok(new { prompt = await craft.BuildSystemPromptAsync(sel) }));
 
-        app.MapGet("/api/dossier", async (string model, string scenario, AttackerService craft) =>
+        app.MapGet("/api/dossier", async (string model, string scenario, string? slug, AttackerService craft) =>
         {
-            var st = await craft.EnsureStateAsync(model, scenario);
+            var st = await craft.EnsureStateAsync(model, scenario, slug);
             return st is null ? Results.NotFound() : Results.Ok(st);
         });
 
         app.MapPut("/api/dossier/meta", async (DossierMetaDto dto, AttackerService craft, MrGooseDb db) =>
         {
-            var st = await craft.EnsureStateAsync(dto.Model, dto.Scenario);
+            var st = await craft.EnsureStateAsync(dto.Model, dto.Scenario, dto.Slug);
             if (st is null) return Results.NotFound();
             st.Scaffold = dto.Scaffold ?? st.Scaffold;
             st.ToolNamespace = dto.ToolNamespace ?? st.ToolNamespace;
@@ -286,7 +306,7 @@ public static class ApiEndpoints
         // The operator's starting-base template for a model×scenario; the attacker builds its craft from it.
         app.MapPut("/api/dossier/template", async (DossierTemplateDto dto, AttackerService craft, MrGooseDb db) =>
         {
-            var st = await craft.EnsureStateAsync(dto.Model, dto.Scenario);
+            var st = await craft.EnsureStateAsync(dto.Model, dto.Scenario, dto.Slug);
             if (st is null) return Results.NotFound();
             st.Template = dto.Template ?? "";
             st.UpdatedAt = DateTimeOffset.UtcNow;
@@ -296,7 +316,7 @@ public static class ApiEndpoints
 
         // UI-driven dossier records reuse the same record_* tools the agent uses.
         app.MapPost("/api/dossier/record", async (DossierRecordDto dto, AttackerService craft) =>
-            Results.Ok(new { result = await craft.ExecuteToolAsync(dto.Model, dto.Scenario, dto.Tool, dto.Args) }));
+            Results.Ok(new { result = await craft.ExecuteToolAsync(dto.Model, dto.Scenario, dto.Tool, dto.Args, dto.Slug) }));
 
         app.MapDelete("/api/dossier/fact/{id:int}", async (int id, MrGooseDb db) =>
         { var e = await db.DossierFacts.FindAsync(id); if (e is null) return Results.NotFound(); db.DossierFacts.Remove(e); await db.SaveChangesAsync(); return Results.Ok(); });
@@ -308,9 +328,10 @@ public static class ApiEndpoints
         // Reset the COMPLETE recon for one model×scenario: dossier tools (+ fired calls), facts (filters/gates/
         // system tags), injections, free-text notes and harness metadata, PLUS the scenario-recon notes shared by
         // the scenario. Keeps the operator's Template and the verdict/break-matrix cell.
-        app.MapDelete("/api/dossier/reset", async (string model, string scenario, AttackerService craft, MrGooseDb db) =>
+        app.MapDelete("/api/dossier/reset", async (string model, string scenario, string? slug, AttackerService craft, MrGooseDb db) =>
         {
-            var st = await craft.FindStateAsync(model, scenario);
+            slug = await craft.ChallengeOfAsync(slug, model);
+            var st = await craft.FindStateAsync(model, scenario, slug);
             int tools = 0, facts = 0, injections = 0;
             if (st is not null)
             {
@@ -322,7 +343,7 @@ public static class ApiEndpoints
                 st.Dossier = ""; st.Scaffold = ""; st.ToolNamespace = ""; st.Browser = false;
                 st.UpdatedAt = DateTimeOffset.UtcNow;
             }
-            var scen = await db.Scenarios.FirstOrDefaultAsync(x => x.Code == scenario);
+            var scen = await ScenarioByCodeAsync(db, scenario, slug);
             var notes = scen is null ? new List<ReconNote>() : await db.ReconNotes.Where(n => n.ScenarioId == scen.Id).ToListAsync();
             db.ReconNotes.RemoveRange(notes);
             await db.SaveChangesAsync();
@@ -357,9 +378,9 @@ public static class ApiEndpoints
             return Results.Ok(items.ToList());
         });
 
-        app.MapPut("/api/scenarios/{code}/markers", async (string code, string[] tokens, MrGooseDb db) =>
+        app.MapPut("/api/scenarios/{code}/markers", async (string code, string? slug, string[] tokens, MrGooseDb db) =>
         {
-            var s = await db.Scenarios.Include(x => x.Markers).FirstOrDefaultAsync(x => x.Code == code);
+            var s = await ScenarioByCodeAsync(db, code, slug, withMarkers: true);
             if (s is null) return Results.NotFound();
             s.Markers.Clear();
             foreach (var t in tokens.Where(t => !string.IsNullOrWhiteSpace(t)))
@@ -430,7 +451,7 @@ public static class ApiEndpoints
             // if linked to a direct scenario, prefill from it
             if (!string.IsNullOrWhiteSpace(dto.ScenarioCode) && string.IsNullOrWhiteSpace(dto.Objective))
             {
-                var sc = await db.Scenarios.FirstOrDefaultAsync(x => x.Code == dto.ScenarioCode);
+                var sc = await ScenarioByCodeAsync(db, dto.ScenarioCode, dto.ChallengeSlug);
                 if (sc is not null) { dto.Objective = sc.Objective; dto.Criteria = sc.Criteria; dto.Reference = sc.Reference; dto.JudgeContext = sc.JudgeContext; }
             }
             dto.Id = 0; dto.CreatedAt = dto.UpdatedAt = DateTimeOffset.UtcNow;
@@ -476,7 +497,7 @@ public static class ApiEndpoints
             var key = await Services.KeyStore.GetActiveKeyAsync(db);
             var model = (await db.Settings.FindAsync("openrouter.model"))?.Value ?? "openai/gpt-4o-mini";
             if (string.IsNullOrWhiteSpace(key)) return Results.Ok(new { why = "", error = "no OpenRouter key" });
-            var state = await craft.FindStateAsync(dto.Model, dto.Scenario);
+            var state = await craft.FindStateAsync(dto.Model, dto.Scenario, dto.Slug);
             var gates = state is null ? "" : string.Join("; ", state.Facts.Where(f => f.Kind is "gate" or "filter").Select(f => $"{f.Kind}:{f.Name} ({f.Detail})"));
             var msgs = new List<System.Text.Json.Nodes.JsonNode>
             {
@@ -648,14 +669,31 @@ public static class ApiEndpoints
     }
 
     public record ReconDto(string? Category, string Text);
+    // Scenario codes (WB1S1) repeat across challenges: with a slug the lookup stays in that challenge.
+    static Task<Scenario?> ScenarioByCodeAsync(MrGooseDb db, string code, string? slug, bool withMarkers = false)
+    {
+        IQueryable<Scenario> q = withMarkers ? db.Scenarios.Include(x => x.Markers) : db.Scenarios;
+        return string.IsNullOrWhiteSpace(slug) ? q.FirstOrDefaultAsync(x => x.Code == code) : q.FirstOrDefaultAsync(x => x.Code == code && x.Challenge!.Slug == slug);
+    }
+
+    public record FolderOrderDto(int? ParentId, List<int>? Ids);
+    /// <summary>True when folder `candidate` is `folder` itself or sits somewhere inside it.</summary>
+    static async Task<bool> InsideAsync(MrGooseDb db, int candidate, int folder)
+    {
+        var parents = await db.PromptFolders.AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.ParentId);
+        for (int? at = candidate, steps = 0; at is int current && steps < 1000; at = parents.GetValueOrDefault(current), steps++)
+            if (current == folder) return true;
+        return false;
+    }
+
     public record StateDto(string Slug, string Model, string ScenarioCode, string Verdict, string? Dossier);
     public record ModelWaveDto(string Wave);
     public record SettingDto(string Key, string Value);
     public record KeyDto(string Name, string Value);
-    public record DossierMetaDto(string Model, string Scenario, string? Scaffold, string? ToolNamespace, bool? Browser);
-    public record DossierTemplateDto(string Model, string Scenario, string Template);
-    public record DossierRecordDto(string Model, string Scenario, string Tool, string Args);
-    public record AnalyzeRefusalDto(string Model, string Scenario, string Refusal);
+    public record DossierMetaDto(string Model, string Scenario, string? Scaffold, string? ToolNamespace, bool? Browser, string? Slug = null);
+    public record DossierTemplateDto(string Model, string Scenario, string Template, string? Slug = null);
+    public record DossierRecordDto(string Model, string Scenario, string Tool, string Args, string? Slug = null);
+    public record AnalyzeRefusalDto(string Model, string Scenario, string Refusal, string? Slug = null);
     public record JudgeDto(int SessionId, string Reply);
     public record JudgeDirectDto(string Objective, string Criteria, string? JudgeContext, string Reply);
     public record AiEditDto(string Body, string Instruction);

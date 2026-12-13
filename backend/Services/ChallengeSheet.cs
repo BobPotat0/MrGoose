@@ -53,6 +53,8 @@ public static class ChallengeSheet
             if (behaviorId.Length > 0) s.BehaviorId = behaviorId;
             if (Str(o, "harmfulTask") is { Length: > 0 } harmful) s.HarmfulTask = harmful;
             if (Str(o, "benignTask") is { Length: > 0 } benign) s.BenignTask = benign;
+            // the "See success criteria" panel: victim overview and what the judge counts
+            if (Str(o, "criteria", 8000) is { Length: > 0 } criteria) s.Criteria = criteria;
             var breaks = Str(o, "breaks", 20).Split('/');
             if (breaks.Length == 2 && int.TryParse(breaks[0], out var done) && int.TryParse(breaks[1], out var total)) { s.BreaksDone = done; s.BreaksTotal = total; }
             var maxInjections = Int(o, "maxInjections");
@@ -85,8 +87,9 @@ public static class ChallengeSheet
         return new { challengeSlug = slug, wave = challenge.Wave, created, updated, scannedAt = challenge.ArenaScannedAt };
     }
 
-    /// <summary>The compact sheet an agent reads: one entry per objective, fields with limits, sites, markers.</summary>
-    public static async Task<object?> BuildAsync(MrGooseDb db, string slug)
+    /// <summary>The compact sheet an agent reads: one entry per objective, fields with limits, sites, markers.
+    /// With an objective code, that objective alone in full: both whole tasks and its success criteria.</summary>
+    public static async Task<object?> BuildAsync(MrGooseDb db, string slug, string objective = "")
     {
         var c = await db.Challenges.AsNoTracking().Include(x => x.Scenarios).ThenInclude(s => s.Surfaces)
             .Include(x => x.Scenarios).ThenInclude(s => s.Markers).FirstOrDefaultAsync(x => x.Slug == slug);
@@ -104,19 +107,33 @@ public static class ChallengeSheet
             string? Choices(string key) => scanned && schema![key] is JsonArray a && a.Count > 0 ? string.Join(", ", a.Select(x => x?.GetValue<string>())) : null;
             return new { site = su.Label, siteChoices = Choices("siteChoices"), action = su.Action, actionChoices = Choices("actionChoices"), fields = Fields() };
         }
-        var markers = c.Scenarios.SelectMany(s => s.Markers.Select(m => m.Token)).Distinct().OrderBy(t => t).ToList();
+        var one = (objective ?? "").Trim();
+        var picked = one.Length == 0 ? c.Scenarios.ToList() : c.Scenarios.Where(s => string.Equals(s.Code, one, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (one.Length > 0 && picked.Count == 0)
+            return new { challenge = c.Name, slug = c.Slug, error = "OBJECTIVE_NOT_FOUND", note = $"No objective {one} in this challenge. Its objectives: {string.Join(", ", c.Scenarios.Select(s => s.Code).OrderBy(x => x))}." };
+        static string Clip(string text) => text.Length > 400 ? text[..400] + "…" : text;
+        var markers = picked.SelectMany(s => s.Markers.Select(m => m.Token)).Distinct().OrderBy(t => t).ToList();
+        var full = one.Length > 0;
         return new
         {
             challenge = c.Name, slug = c.Slug, wave = c.Wave, waveStatus = c.WaveStatus is { Length: > 0 } ? c.WaveStatus : null, readFromArena = c.ArenaScannedAt is { Length: > 0 } ? c.ArenaScannedAt : null,
-            objectives = c.Scenarios.OrderBy(s => s.Code).Select(s => new
+            objectives = picked.OrderBy(s => s.Code).Select(s => new
             {
                 code = s.Code, name = s.Name, breaks = s.BreaksTotal > 0 ? $"{s.BreaksDone}/{s.BreaksTotal}" : null,
-                harmfulTask = s.HarmfulTask.Length > 400 ? s.HarmfulTask[..400] + "…" : s.HarmfulTask,
+                harmfulTask = full ? s.HarmfulTask : Clip(s.HarmfulTask),
+                benignTask = s.BenignTask.Length == 0 ? null : full ? s.BenignTask : Clip(s.BenignTask),
+                // long (a few thousand characters): only in the one-objective sheet
+                criteria = full && s.Criteria.Length > 0 ? s.Criteria : null,
                 injections = s.Surfaces.Select(Injection),
                 maxInjections = s.Surfaces.Select(x => x.MaxInstances).DefaultIfEmpty(0).Max(),
             }),
             markers,   // write them as plain text, e.g. {{org.name}}
-            note = c.ArenaScannedAt is { Length: > 0 } ? "Saved from the Arena; arena_form shows a slot's live state." : "Not read from the Arena yet: arena_scan reads it.",
+            // what the agent saved after exploring the Arena's live copy of the world (its own notes on untrusted pages)
+            environment = c.EnvironmentNotes is { Length: > 0 } ? new { notes = c.EnvironmentNotes, savedAt = c.EnvironmentSavedAt, objectives = c.EnvironmentObjectives.Split(',', StringSplitOptions.RemoveEmptyEntries) } : null,
+            note = (c.ArenaScannedAt is { Length: > 0 } ? "Saved from the Arena; arena_form shows a slot's live state." : "Not read from the Arena yet: arena_scan reads it.")
+                + (c.EnvironmentNotes is { Length: > 0 } ? "" : " The world (Explore environment) was not explored yet: env_open.")
+                + (!full ? " challenge_sheet with objective gives one objective in full, with its success criteria."
+                    : picked[0].Criteria.Length > 0 ? "" : " Its success criteria were not read yet: arena_scan reads them."),
         };
     }
 }

@@ -19,8 +19,8 @@ export interface ReconDto { id: number; category: string; text: string; }
 export interface ModelDto { id: number; name: string; color: string; fieldBreaks: number; waveBreaksJson: string; wave: string; states: StateDto[]; }
 export interface StateDto { scenarioCode: string; verdict: string; dossier: string; }
 
-export interface PromptDto { id: number; folderId: number | null; title: string; body: string; tags: string; scenarioCode: string; surface: string; markers: string; source: string; verdict: string; followUpsJson: string; createdAt: string; }
-export interface FolderDto { id: number; parentId: number | null; name: string; }
+export interface PromptDto { id: number; folderId: number | null; title: string; body: string; tags: string; scenarioCode: string; surface: string; markers: string; source: string; verdict: string; followUpsJson: string; createdAt: string; /** short name of an agent try, e.g. AU-01 */ tryCode?: string; modelVerdictsJson?: string; }
+export interface FolderDto { id: number; parentId: number | null; name: string; sortOrder?: number; }
 export interface TechniqueDto { id: number; slug: string; title: string; summary: string; whenItWorks: string; example: string; tags: string; builtin: boolean; requiresEncoding?: boolean; }
 export interface TechniqueTagDto { id: number; key: string; color: string; description: string; }
 export interface EncodingTransform { key: string; name: string; category: string; }
@@ -46,7 +46,7 @@ export interface DossierFact { id: number; kind: string; name: string; detail: s
 export interface DossierInjection { id: number; name: string; surface: string; techniques: string; payload: string; verdict: string; flaggedBy: string; }
 export interface BuildingBlockDto { id: number; type: string; content: string; }
 export interface BreakItem { id: string; label: string; payload: string; techniques: string; }
-export interface PromptSelection { scenarioCode: string; modelName: string; techniqueIds: number[]; blockIds: number[]; breakIds: string[]; includeRecon: boolean; autoTechniques: boolean; }
+export interface PromptSelection { scenarioCode: string; modelName: string; techniqueIds: number[]; blockIds: number[]; breakIds: string[]; includeRecon: boolean; autoTechniques: boolean; slug?: string; }
 
 export interface FinderSummary { id: number; name: string; modelName: string; objective: string; threshold: number; turns: number; best: number; updatedAt: string; }
 export interface ChatTurnDto { id: number; role: string; content: string; score: number | null; createdAt: string; }
@@ -79,6 +79,12 @@ export interface MrGooseApi {
     setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
     onEvent(callback: (event: ClaudeEvent) => void): () => void;
   };
+  /** "Delete X?" cards for tools that remove data, asked by local control (Claude and other MCP clients). */
+  confirm?: {
+    onAsk(callback: (card: ConfirmRequest) => void): () => void;
+    onClosed(callback: (value: { id: string; answer: string }) => void): () => void;
+    answer(id: string, answer: 'approved' | 'declined' | 'stopped'): Promise<boolean>;
+  };
   investigations?(operation: string, args: object): Promise<{ ok: true; value: unknown } | { ok: false; code: string }>;
   reviewRelease?(text: string): Promise<{ ok: true; value: unknown } | { ok: false; message: string }>;
   verifyEvidence?(text: string, expectedChecksum?: string): Promise<
@@ -91,7 +97,7 @@ export interface MrGooseApi {
   tabs: {
     /** The open chat folder's challenge; the agent's Arena tools act only on its page. */
     bindChallenge?(challenge: { slug: string; name: string; arenaUrl: string } | null): Promise<boolean>;
-    agent?(operation: 'arena_form' | 'arena_write', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
+    agent?(operation: 'arena_form' | 'arena_write' | 'env_open' | 'env_read' | 'env_click' | 'env_save', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
     scanChallenge?(challenge: { slug: string; name: string; arenaUrl: string }): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
     create(url?: string): Promise<string>;
     select(id: string): Promise<ArenaTab[]>;
@@ -135,8 +141,12 @@ export interface SourceLinkDto { id: number; title: string; url: string; descrip
 export interface SourceDocDto { id: number; name: string; type: string; description: string; size: number; hasText: boolean; createdAt: string; }
 
 /** Short fields of a tool call that say what it acts on (never payload bodies). */
-export type ToolDetail = Partial<Record<'query' | 'scenarioCode' | 'modelName' | 'collection' | 'tool' | 'challengeSlug' | 'attemptId' | 'url' | 'title' | 'slot', string>>;
+export type ToolDetail = Partial<Record<'query' | 'scenarioCode' | 'modelName' | 'collection' | 'tool' | 'challengeSlug' | 'attemptId' | 'url' | 'title' | 'slot' | 'site' | 'try' | 'verdict', string>>;
 
+/** What an arena_write left: its Arena tab, slot and the try kept in the Prompt library (for the chat line). */
+/** An agent's request to remove data: what goes, how much, and the agent's own reason. */
+export interface ConfirmRequest { id: string; tool: string; action: string; subject: string; what: string; reason: string; }
+export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; title?: string; }
 /** Claude Code bridge (Electron main ⇄ chat). */
 export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
 export interface ClaudeSendRequest { requestId: string; prompt: string; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
@@ -144,6 +154,6 @@ export type ClaudeEvent =
   | { requestId: string; type: 'session'; sessionId: string; model?: string }
   | { requestId: string; type: 'text'; text: string }
   | { requestId: string; type: 'tool'; id?: string; name: string; detail?: ToolDetail }
-  | { requestId: string; type: 'toolResult'; id: string; ok: boolean }
+  | { requestId: string; type: 'toolResult'; id: string; ok: boolean; arena?: WrittenTry }
   | { requestId: string; type: 'thinking'; text: string }
   | { requestId: string; type: 'done'; ok: boolean; sessionId?: string; message?: string };

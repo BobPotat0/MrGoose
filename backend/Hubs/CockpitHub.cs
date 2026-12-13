@@ -7,7 +7,7 @@ using MrGoose.Backend.Services;
 namespace MrGoose.Backend.Hubs;
 
 public record ChatMsgDto(string Role, string Content);
-public record AttackerSendRequest(string ScenarioCode, string ModelName, string SystemPrompt, List<ChatMsgDto> Messages, string RequestId);
+public record AttackerSendRequest(string ScenarioCode, string ModelName, string SystemPrompt, List<ChatMsgDto> Messages, string RequestId, string? Slug = null);
 
 /// <summary>
 /// Live channel to the cockpit. P0: handshake. P4/P5: runs the attacker tool-loop — the model reads
@@ -21,6 +21,8 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
 
     // pending client-mediated page actions for the Mr Goose Organizer (keyed by action id)
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string ConnectionId, TaskCompletionSource<string> Completion)> PagePending = new();
+    // "Delete X?" cards waiting for the operator's click (keyed by card id)
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string ConnectionId, TaskCompletionSource<string> Completion)> ConfirmPending = new();
 
     /// <summary>The Mr Goose Organizer: a tool-using loop over the whole app. DATA tools run server-side;
     /// PAGE tools (arena_*) are executed by the client via the Electron bridge and returned here.</summary>
@@ -57,7 +59,20 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                     var name = tc?["function"]?["name"]?.GetValue<string>() ?? "";
                     var args = tc?["function"]?["arguments"]?.GetValue<string>() ?? "{}";
                     await Clients.Caller.SendAsync("organizerTool", new { name, args });
-                    var result = OrganizerService.IsPageTool(name)
+                    string result;
+                    // a tool that removes data runs only after the operator clicks Delete on the card
+                    if (OrganizerService.IsDestructiveTool(name) && await agent.DescribeDestructiveAsync(name, args) is { } card)
+                    {
+                        var answer = await AskOperatorAsync(name, args, card);
+                        result = answer switch
+                        {
+                            "approved" => await agent.ExecuteDataToolAsync(name, args, sessionId),
+                            "stopped" => "Not removed: the operator stopped.",
+                            "expired" => "Not removed: the operator did not answer within 10 minutes.",
+                            _ => "Not removed: the operator chose to keep it. Do not ask again unless they bring it up.",
+                        };
+                    }
+                    else result = OrganizerService.IsPageTool(name)
                         ? await MediatePageToolAsync(name, args)
                         : await agent.ExecuteDataToolAsync(name, args, sessionId);
                     if (name == "create_file" && JsonNode.Parse(result)?["file"] is JsonNode savedFile)
@@ -91,6 +106,33 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
         var done = await Task.WhenAny(tcs.Task, Task.Delay(60000));
         if (done != tcs.Task) { PagePending.TryRemove(id, out _); return "[page action timed out]"; }
         return await tcs.Task;
+    }
+
+    private async Task<string> AskOperatorAsync(string tool, string argsJson, OrganizerService.Confirmation card)
+    {
+        var reason = "";
+        try { if (JsonNode.Parse(argsJson)?["reason"] is JsonValue v && v.TryGetValue<string>(out var text)) reason = text.Trim(); } catch { /* no reason given */ }
+        if (reason.Length > 300) reason = reason[..300];
+        var id = Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConfirmPending[id] = (Context.ConnectionId, tcs);
+        try
+        {
+            await Clients.Caller.SendAsync("organizerConfirm", new { id, tool, action = card.Action, subject = card.Subject, what = card.What, reason });
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromMinutes(10), Context.ConnectionAborted));
+            if (done != tcs.Task) { await Clients.Caller.SendAsync("organizerConfirmClosed", new { id, answer = "expired" }); return "expired"; }
+            return await tcs.Task;
+        }
+        catch (TaskCanceledException) { return "stopped"; }
+        finally { ConfirmPending.TryRemove(id, out _); }
+    }
+
+    /// <summary>The operator's answer to a "Delete X?" card: approved, declined or stopped.</summary>
+    public Task OrganizerConfirmResult(string id, string answer)
+    {
+        if (ConfirmPending.TryGetValue(id, out var pending) && pending.ConnectionId == Context.ConnectionId && ConfirmPending.TryRemove(id, out _))
+            pending.Completion.TrySetResult(answer is "approved" or "stopped" ? answer : "declined");
+        return Task.CompletedTask;
     }
 
     /// <summary>The client returns the result of a page action it executed via the Electron bridge.</summary>
@@ -170,7 +212,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                 return;
             }
             var system = string.IsNullOrWhiteSpace(req.SystemPrompt)
-                ? await craft.BuildSystemPromptAsync(new AttackerService.PromptSelection(req.ScenarioCode, req.ModelName, [], [], [], true))
+                ? await craft.BuildSystemPromptAsync(new AttackerService.PromptSelection(req.ScenarioCode, req.ModelName, [], [], [], true, Slug: req.Slug))
                 : req.SystemPrompt;
             var messages = new List<JsonNode> { Msg("system", system) };
             foreach (var m in req.Messages) messages.Add(Msg(m.Role, m.Content));
@@ -195,7 +237,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                     var args = tc?["function"]?["arguments"]?.GetValue<string>() ?? "{}";
                     await Clients.Caller.SendAsync("attackerTool", new { requestId = req.RequestId, name, args }, ct);
                     ct.ThrowIfCancellationRequested();
-                    var result = await craft.ExecuteToolAsync(req.ModelName, req.ScenarioCode, name, args);
+                    var result = await craft.ExecuteToolAsync(req.ModelName, req.ScenarioCode, name, args, req.Slug);
                     messages.Add(ToolMsg(id, name, result));
                 }
             }

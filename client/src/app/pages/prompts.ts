@@ -43,8 +43,11 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
         <div class="pane scroll card" style="flex:0 0 300px;margin:0">
           <span class="label-mono">tree</span>
           @for (r of rows(); track r.kind + '-' + r.id) {
-            <div class="row" [style.padding-left.px]="8 + r.depth*14" style="padding-top:4px;padding-bottom:4px;cursor:pointer"
-                 [style.background]="isSelectedRow(r) ? 'var(--surface-3)' : ''" [style.opacity]="isCut(r) ? 0.5 : 1"
+            <div class="row tree-row" [style.padding-left.px]="8 + r.depth*14" style="padding-top:4px;padding-bottom:4px;cursor:pointer"
+                 [style.background]="isSelectedRow(r) ? 'var(--surface-3)' : ''" [style.opacity]="isCut(r) || isDragged(r) ? 0.5 : 1"
+                 [attr.draggable]="renaming() ? null : 'true'" [attr.data-row]="r.kind + '-' + r.id"
+                 [class.drop-in]="isHint(r, 'inside')" [class.drop-before]="isHint(r, 'before')" [class.drop-after]="isHint(r, 'after')"
+                 (dragstart)="dragStart($event, r)" (dragend)="dragEnd()" (dragover)="dragOver($event, r)" (drop)="drop($event, r)"
                  (click)="click(r)" (dblclick)="beginRename(r)">
               @if (renaming()?.kind === r.kind && renaming()?.id === r.id) {
                 <input class="input" style="height:24px;font-size:12.5px" [(ngModel)]="renameText" (click)="$event.stopPropagation()"
@@ -58,6 +61,9 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
                 @if (r.verdict === 'break') { <span class="chip lime" style="margin-left:6px">brk</span> }
               }
             </div>
+          }
+          @if (dragging()) {
+            <div class="drop-root" [class.on]="hint()?.zone === 'root'" (dragover)="dragOverRoot($event)" (drop)="dropRoot($event)">Drop here for the top level</div>
           }
           @if (!rows().length) { <p class="muted" style="font-size:12px;margin-top:8px">{{ search ? 'no match' : 'empty — add a folder or prompt' }}</p> }
         </div>
@@ -171,23 +177,97 @@ export class PromptsPage {
   // ── tree ──
   rows(): Row[] {
     const q = this.search.trim().toLowerCase();
-    const match = (p: PromptDto) => !q || `${p.title} ${p.tags} ${p.body}`.toLowerCase().includes(q);
+    const match = (p: PromptDto) => !q || `${p.tryCode ?? ''} ${p.title} ${p.tags} ${p.body}`.toLowerCase().includes(q);
+    const name = (p: PromptDto) => (p.tryCode ? p.tryCode + ' · ' : '') + p.title;   // agent tries show their short name (AU-01)
     const out: Row[] = [];
     const walk = (pid: number | null, depth: number) => {
-      for (const f of this.folders().filter(x => x.parentId === pid)) {
+      for (const f of this.childFolders(pid)) {
         const kids = this.prompts().filter(x => x.folderId === f.id);
         if (q && !kids.some(match) && !this.folders().some(c => c.parentId === f.id)) continue;
         out.push({ kind: 'folder', id: f.id, name: f.name, depth, pinned: this.pinned().has(f.id) });
         if (this.expanded().has(f.id) || q) {
           walk(f.id, depth + 1);
-          for (const p of kids.filter(match)) out.push({ kind: 'prompt', id: p.id, name: p.title, depth: depth + 1, verdict: p.verdict });
+          for (const p of kids.filter(match)) out.push({ kind: 'prompt', id: p.id, name: name(p), depth: depth + 1, verdict: p.verdict });
         }
       }
     };
     walk(null, 0);
-    for (const p of this.prompts().filter(x => x.folderId == null).filter(match)) out.push({ kind: 'prompt', id: p.id, name: p.title, depth: 0, verdict: p.verdict });
+    for (const p of this.prompts().filter(x => x.folderId == null).filter(match)) out.push({ kind: 'prompt', id: p.id, name: name(p), depth: 0, verdict: p.verdict });
     return out;
   }
+  /** Folders under one parent in their dragged order (ties keep creation order). */
+  private childFolders(pid: number | null) { return this.folders().filter(x => x.parentId === pid).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id); }
+  /** True when folder `candidate` is `folder` itself or sits somewhere inside it. */
+  private isInside(candidate: number | null, folder: number) {
+    const parent = new Map(this.folders().map(f => [f.id, f.parentId] as const));
+    for (let at = candidate, steps = 0; at != null && steps < 1000; at = parent.get(at) ?? null, steps++) if (at === folder) return true;
+    return false;
+  }
+
+  // ── drag and drop: a prompt or folder onto a folder (inside), onto a folder's top/bottom edge (before/after, folders only),
+  //    onto a prompt (into that prompt's folder), or onto the "top level" strip ──
+  readonly dragging = signal<{ kind: 'folder' | 'prompt'; id: number } | null>(null);
+  readonly hint = signal<{ key: string; zone: 'inside' | 'before' | 'after' | 'root' } | null>(null);
+  isDragged(r: Row) { const d = this.dragging(); return !!d && d.kind === r.kind && d.id === r.id; }
+  isHint(r: Row, zone: string) { const h = this.hint(); return !!h && h.key === r.kind + '-' + r.id && h.zone === zone; }
+  dragStart(e: DragEvent, r: Row) {
+    if (this.renaming()) { e.preventDefault(); return; }
+    this.dragging.set({ kind: r.kind, id: r.id });
+    if (e.dataTransfer) { e.dataTransfer.setData('text/plain', r.name); e.dataTransfer.effectAllowed = 'move'; }
+  }
+  dragEnd() { this.dragging.set(null); this.hint.set(null); }
+  private zoneFor(e: DragEvent, r: Row): 'inside' | 'before' | 'after' | null {
+    const d = this.dragging(); if (!d || (d.kind === r.kind && d.id === r.id)) return null;
+    const target = r.kind === 'folder' ? r.id : this.prompts().find(p => p.id === r.id)?.folderId ?? null;
+    if (d.kind === 'folder' && target != null && this.isInside(target, d.id)) return null;   // never into itself
+    if (d.kind === 'folder' && r.kind === 'folder') {
+      const box = (e.currentTarget as HTMLElement).getBoundingClientRect(), y = e.clientY - box.top;
+      if (y < box.height * 0.28) return 'before';
+      if (y > box.height * 0.72) return 'after';
+    }
+    return 'inside';
+  }
+  dragOver(e: DragEvent, r: Row) {
+    const zone = this.zoneFor(e, r);
+    if (!zone) { this.hint.set(null); return; }
+    e.preventDefault(); e.stopPropagation(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    const key = r.kind + '-' + r.id; const h = this.hint();
+    if (h?.key !== key || h.zone !== zone) this.hint.set({ key, zone });
+  }
+  dragOverRoot(e: DragEvent) { if (!this.dragging()) return; e.preventDefault(); if (this.hint()?.zone !== 'root') this.hint.set({ key: 'root', zone: 'root' }); }
+  async drop(e: DragEvent, r: Row) {
+    e.preventDefault(); e.stopPropagation();
+    const d = this.dragging(), zone = this.zoneFor(e, r); this.dragEnd();
+    if (d && zone) await this.move(d, zone, r);
+  }
+  async dropRoot(e: DragEvent) { e.preventDefault(); const d = this.dragging(); this.dragEnd(); if (d) await this.move(d, 'root'); }
+  private async move(d: { kind: 'folder' | 'prompt'; id: number }, zone: 'inside' | 'before' | 'after' | 'root', r?: Row) {
+    const folderName = (id: number | null) => id == null ? 'the top level' : `"${this.folders().find(f => f.id === id)?.name ?? 'folder'}"`;
+    const into = zone === 'root' || !r ? null : r.kind === 'folder' ? r.id : this.prompts().find(p => p.id === r.id)?.folderId ?? null;
+    try {
+      if (d.kind === 'prompt') {
+        const p = this.prompts().find(x => x.id === d.id); if (!p || (p.folderId ?? null) === into) return;
+        await this.api.updatePrompt(p.id, { ...p, folderId: into });
+        if (into != null) this.expanded.set(new Set([...this.expanded(), into]));
+        await this.load(); if (this.selected()?.id === p.id) this.selectPrompt(p);
+        this.toast.ok(`moved to ${folderName(into)}`);
+        return;
+      }
+      const f = this.folders().find(x => x.id === d.id); if (!f) return;
+      let parent = into, ids: number[];
+      if ((zone === 'before' || zone === 'after') && r?.kind === 'folder') {
+        parent = this.folders().find(x => x.id === r.id)?.parentId ?? null;
+        ids = this.childFolders(parent).map(x => x.id).filter(id => id !== f.id);
+        ids.splice(ids.indexOf(r.id) + (zone === 'after' ? 1 : 0), 0, f.id);
+      } else ids = [...this.childFolders(parent).map(x => x.id).filter(id => id !== f.id), f.id];
+      if (parent != null && this.isInside(parent, f.id)) { this.toast.err("A folder can't go inside itself"); return; }
+      await this.api.orderFolders(parent, ids);
+      if (zone === 'inside' && parent != null) this.expanded.set(new Set([...this.expanded(), parent]));
+      await this.load();
+      this.toast.ok(zone === 'before' || zone === 'after' ? 'folder moved' : `moved to ${folderName(parent)}`);
+    } catch { this.toast.err('could not move it — check the backend'); await this.load(); }
+  }
+
   isSelectedRow(r: Row) { return r.kind === 'prompt' && this.selected()?.id === r.id || r.kind === 'folder' && this.selected() == null && this.selFolderId() === r.id; }
   isCut(r: Row) { const c = this.clipboard(); return !!c && c.cut && c.kind === r.kind && c.id === r.id; }
   click(r: Row) {
@@ -237,7 +317,7 @@ export class PromptsPage {
       else { const copy = await this.api.duplicatePrompt(c.id); await this.api.updatePrompt(copy.id, { ...copy, folderId: dest }); }
     } else {
       const src = this.folders().find(x => x.id === c.id); if (!src || !c.cut) { this.toast.err('only cut folders can be moved'); return; }
-      if (dest === c.id) return;
+      if (dest != null && this.isInside(dest, c.id)) { this.toast.err("A folder can't go inside itself"); return; }
       await this.api.renameFolder(c.id, src.name, dest);
     }
     if (c.cut) this.clipboard.set(null);

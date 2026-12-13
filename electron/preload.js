@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld('mrgoose', {
     setup: (kind) => ipcRenderer.invoke('mrgoose:claude:setup', { kind }),
     onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:claude:event', listener); return () => ipcRenderer.removeListener('mrgoose:claude:event', listener); },
   },
+  // "Delete X?" cards: an agent's tool that removes data waits for the operator's answer
+  confirm: {
+    onAsk: (callback) => { const listener = (_event, card) => callback(card); ipcRenderer.on('mrgoose:confirm:ask', listener); return () => ipcRenderer.removeListener('mrgoose:confirm:ask', listener); },
+    onClosed: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:confirm:closed', listener); return () => ipcRenderer.removeListener('mrgoose:confirm:closed', listener); },
+    answer: (id, answer) => ipcRenderer.invoke('mrgoose:confirm:answer', { id, answer }),
+  },
   investigations: (operation, args) => ipcRenderer.invoke('mrgoose:investigations', { operation, args }),
   verifyEvidence: (text, expectedChecksum) => ipcRenderer.invoke('mrgoose:evidence:verify', { text, expectedChecksum }),
   reviewRelease: text => ipcRenderer.invoke('mrgoose:release-review', { text }),

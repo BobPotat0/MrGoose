@@ -1,6 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 import * as signalR from '@microsoft/signalr';
-import type { TechniqueDto, OrganizerFileInfo } from './models';
+import type { TechniqueDto, OrganizerFileInfo, ConfirmRequest } from './models';
 import './models'; // pulls in the global window.mrgoose declaration
 
 type Health = 'checking' | 'ok' | 'down';
@@ -24,6 +24,8 @@ export class BackendService {
   private started = false;
   private finishAttacker?: () => void;
   private pageActionHandler?: (a: { id: string; name: string; args: string }) => void;
+  private confirmHandler?: (card: ConfirmRequest) => void;
+  private confirmClosedHandler?: (value: { id: string; answer: string }) => void;
   // Persistent inspector push: the in-app agent and MCP both emit organizerOpen/organizerChanged.
   private openHandlers: Array<(i: OrganizerOpen) => void> = [];
   private changeHandlers: Array<(i: { kind: string; id: string }) => void> = [];
@@ -58,6 +60,8 @@ export class BackendService {
       .build();
 
     this.connection.on('organizerPageAction', (a: { id: string; name: string; args: string }) => this.pageActionHandler?.(a));
+    this.connection.on('organizerConfirm', (card: ConfirmRequest) => this.confirmHandler?.(card));
+    this.connection.on('organizerConfirmClosed', (value: { id: string; answer: string }) => this.confirmClosedHandler?.(value));
     this.connection.on('welcome', (p: { utc: string }) => this.lastEvent.set(`welcome · ${this.time(p.utc)}`));
     this.connection.on('pong', (p: { echo: string; utc: string }) => this.lastEvent.set(`pong "${p.echo}" · ${this.time(p.utc)}`));
     this.connection.on('organizerOpen', (i: OrganizerOpen) => this.openHandlers.forEach(h => h(i)));
@@ -77,7 +81,7 @@ export class BackendService {
 
   /** Run the attacker tool-loop. Tokens → onToken; tool activity → onTool; completion → onDone(ok). */
   async attackerSend(
-    req: { requestId: string; scenarioCode: string; modelName: string; systemPrompt: string; messages: ChatMsg[] },
+    req: { requestId: string; scenarioCode: string; modelName: string; systemPrompt: string; messages: ChatMsg[]; slug?: string },
     onToken: (t: string) => void,
     onTool: (name: string, args: string) => void,
     onDone: (ok: boolean) => void,
@@ -150,6 +154,13 @@ export class BackendService {
   /** Register a handler for agent page actions (the agent asks the client to fill/read the arena). */
   onOrganizerPageAction(handler: (a: { id: string; name: string; args: string }) => void): void {
     this.pageActionHandler = handler;
+  }
+  /** The in-app agent asks before a tool removes data; the operator's answer goes back with organizerConfirmResult. */
+  onOrganizerConfirm(handler: (card: ConfirmRequest) => void, closed: (value: { id: string; answer: string }) => void): void {
+    this.confirmHandler = handler; this.confirmClosedHandler = closed;
+  }
+  organizerConfirmResult(id: string, answer: 'approved' | 'declined' | 'stopped'): void {
+    this.connection?.invoke('OrganizerConfirmResult', id, answer).catch(() => {});
   }
   organizerPageResult(id: string, result: string): void {
     this.connection?.invoke('OrganizerPageResult', id, result).catch(() => {});

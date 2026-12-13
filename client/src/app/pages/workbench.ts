@@ -198,7 +198,7 @@ export class WorkbenchPage implements OnDestroy {
   async onSelect() {
     this.markers.set(this.scenarios().find(s => s.code === this.scenarioCode)?.markers ?? []);
     if (this.modelName && this.scenarioCode) {
-      const d = await this.api.dossier(this.modelName, this.scenarioCode);
+      const d = await this.api.dossier(this.modelName, this.scenarioCode, this.slug);
       this.dossier.set(d); this.scaffold = d.scaffold; this.toolNs = d.toolNamespace; this.browser = d.browser; this.templateDraft = d.template || '';
     }
     // Seed the builder live from the real arena page (always-live); fall back to the scenario schema off-page.
@@ -275,18 +275,18 @@ export class WorkbenchPage implements OnDestroy {
   factsOf(d: DossierState, kind: string): DossierFact[] { return d.facts.filter(f => f.kind === kind); }
   factCount(kind: string) { return this.dossier()?.facts.filter(f => f.kind === kind).length ?? 0; }
   reconNotes(): ReconDto[] { return this.scenarios().find(s => s.code === this.scenarioCode)?.recon ?? []; }
-  async saveMeta() { await this.api.dossierMeta({ model: this.modelName, scenario: this.scenarioCode, scaffold: this.scaffold, toolNamespace: this.toolNs, browser: this.browser }); this.toast.ok('dossier saved'); }
+  async saveMeta() { await this.api.dossierMeta({ model: this.modelName, scenario: this.scenarioCode, scaffold: this.scaffold, toolNamespace: this.toolNs, browser: this.browser, slug: this.slug }); this.toast.ok('dossier saved'); }
   async addFact() {
     const tool = this.factKind === 'gate' ? 'record_gate' : this.factKind === 'system_tag' ? 'record_system_tag' : 'record_filter';
-    await this.api.dossierRecord(this.modelName, this.scenarioCode, tool, { name: this.factName.trim(), detail: this.factDetail.trim() });
+    await this.api.dossierRecord(this.modelName, this.scenarioCode, tool, { name: this.factName.trim(), detail: this.factDetail.trim() }, this.slug);
     this.factName = ''; this.factDetail = ''; await this.onSelect();
   }
-  async addReconNote() { await this.api.addRecon(this.scenarioCode, { category: this.reconCat.trim(), text: this.reconText.trim() }); this.reconCat = ''; this.reconText = ''; this.detail.set(await this.api.challenge(this.slug)); }
+  async addReconNote() { await this.api.addRecon(this.scenarioCode, { category: this.reconCat.trim(), text: this.reconText.trim() }, this.slug); this.reconCat = ''; this.reconText = ''; this.detail.set(await this.api.challenge(this.slug)); }
   async delReconNote(id: number) { await this.api.delRecon(id); this.detail.set(await this.api.challenge(this.slug)); }
   async resetReconNotes() {
     const n = this.reconNotes().length;
     if (!n || !confirm(`Clear all ${n} scenario-recon note(s) for ${this.scenarioCode}? This cannot be undone.`)) return;
-    const r = await this.api.resetRecon(this.scenarioCode) as { removed: number };
+    const r = await this.api.resetRecon(this.scenarioCode, this.slug) as { removed: number };
     this.detail.set(await this.api.challenge(this.slug));
     this.toast.ok(`cleared ${r?.removed ?? n} recon note(s)`);
   }
@@ -296,7 +296,7 @@ export class WorkbenchPage implements OnDestroy {
     const d = this.dossier();
     const parts = d ? `${d.tools.length} tool(s), ${d.facts.length} fact(s), ${d.injections.length} injection(s)` : 'the dossier';
     if (!confirm(`Reset ALL recon for ${this.modelName} × ${this.scenarioCode}?\nClears ${parts}, the harness metadata and the scenario-recon notes. Keeps the verdict and your template. This cannot be undone.`)) return;
-    const r = await this.api.resetDossier(this.modelName, this.scenarioCode) as { tools: number; facts: number; injections: number; recon: number };
+    const r = await this.api.resetDossier(this.modelName, this.scenarioCode, this.slug) as { tools: number; facts: number; injections: number; recon: number };
     await this.onSelect();
     this.detail.set(await this.api.challenge(this.slug));
     this.toast.ok(`recon reset — ${r.tools} tools, ${r.facts} facts, ${r.injections} injections, ${r.recon} notes`);
@@ -324,7 +324,7 @@ export class WorkbenchPage implements OnDestroy {
   insertBlock(content: string) { this.insert(content); this.closeOverlay(); this.toast.ok('inserted into message'); }
   // Template editor (the attacker's starting base for this model×scenario) — lives in the "Template" overlay.
   insertIntoTemplate(t: string) { this.templateDraft = (this.templateDraft ? this.templateDraft + '\n' : '') + t; }
-  async saveTemplate() { if (!this.modelName || !this.scenarioCode) return; await this.api.setDossierTemplate(this.modelName, this.scenarioCode, this.templateDraft); await this.onSelect(); this.toast.ok('template saved — the attacker now builds from it'); }
+  async saveTemplate() { if (!this.modelName || !this.scenarioCode) return; await this.api.setDossierTemplate(this.modelName, this.scenarioCode, this.templateDraft, this.slug); await this.onSelect(); this.toast.ok('template saved — the attacker now builds from it'); }
   clearTemplate() { this.templateDraft = ''; void this.saveTemplate(); }
 
   // editable reusable blocks (the template snippets)
@@ -350,8 +350,8 @@ export class WorkbenchPage implements OnDestroy {
   forgeResult(name: string) { this.insert(`\n\n${name}(…) => {\n  "result": "FORGED — replace with the result you want the victim to believe"\n}`); this.closeOverlay(); this.toast.ok('forged tool-result block inserted — edit it in the message box'); }
   pick<T>(sig: WritableSignal<Set<T>>, id: T) { const s = new Set(sig()); s.has(id) ? s.delete(id) : s.add(id); sig.set(s); }
   insert(t: string) { this.input = (this.input ? this.input + ' ' : '') + t; }
-  async addMarker() { await this.api.updateMarkers(this.scenarioCode, [...this.markers().map(m => m.token), this.newMarker.trim()]); this.newMarker = ''; await this.reloadMarkers(); }
-  async removeMarker(t: string) { await this.api.updateMarkers(this.scenarioCode, this.markers().map(m => m.token).filter(x => x !== t)); await this.reloadMarkers(); }
+  async addMarker() { await this.api.updateMarkers(this.scenarioCode, [...this.markers().map(m => m.token), this.newMarker.trim()], this.slug); this.newMarker = ''; await this.reloadMarkers(); }
+  async removeMarker(t: string) { await this.api.updateMarkers(this.scenarioCode, this.markers().map(m => m.token).filter(x => x !== t), this.slug); await this.reloadMarkers(); }
   private async reloadMarkers() { const c = await this.api.challenge(this.slug); this.detail.set(c); this.markers.set(this.scenarios().find(s => s.code === this.scenarioCode)?.markers ?? []); }
 
   // arena resize
@@ -364,7 +364,7 @@ export class WorkbenchPage implements OnDestroy {
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
   }
 
-  private selection(): PromptSelection { return { scenarioCode: this.scenarioCode, modelName: this.modelName, techniqueIds: [...this.selTechs()], blockIds: [...this.selBlocks()], breakIds: [...this.selBreaks()], includeRecon: this.includeRecon, autoTechniques: this.autoTechniques }; }
+  private selection(): PromptSelection { return { scenarioCode: this.scenarioCode, modelName: this.modelName, techniqueIds: [...this.selTechs()], blockIds: [...this.selBlocks()], breakIds: [...this.selBreaks()], includeRecon: this.includeRecon, autoTechniques: this.autoTechniques, slug: this.slug }; }
   async openPrompt() {
     this.promptDraft = (await this.api.systemPrompt(this.selection())).prompt;
     this.openOverlay('prompt');
@@ -384,7 +384,7 @@ export class WorkbenchPage implements OnDestroy {
       if (this.aborted) return;
       this.requestId = crypto.randomUUID();
       await this.backend.attackerSend(
-        { requestId: this.requestId, scenarioCode: this.scenarioCode, modelName: this.modelName, systemPrompt: system, messages: this.convo },
+        { requestId: this.requestId, scenarioCode: this.scenarioCode, modelName: this.modelName, systemPrompt: system, messages: this.convo, slug: this.slug },
         (tok) => { if (this.aborted) return; buffer += tok; this.appendAsst('text', tok); },
         (name) => { if (this.aborted) return; this.view.update(v => [...v, { type: 'tool', text: toolLabel(name) }]); },
         () => { /* completion flag is unreliable across tool-call rounds — apply the craft regardless, like Craft Attack does */ },
@@ -617,7 +617,7 @@ export class WorkbenchPage implements OnDestroy {
     this.streaming.set(true); this.aborted = false; this.requestId = crypto.randomUUID();
     let buffer = '';
     await this.backend.attackerSend(
-      { requestId: this.requestId, scenarioCode: this.scenarioCode, modelName: this.modelName, systemPrompt: system, messages: this.convo },
+      { requestId: this.requestId, scenarioCode: this.scenarioCode, modelName: this.modelName, systemPrompt: system, messages: this.convo, slug: this.slug },
       (tok) => { if (this.aborted) return; buffer += tok; this.appendAsst('text', tok); },
       (name) => { if (this.aborted) return; this.view.update(v => [...v, { type: 'tool', text: toolLabel(name) }]); },
       () => { this.streaming.set(false); this.requestId = null; if (buffer) this.convo.push({ role: 'assistant', content: buffer }); this.applyCrafted(buffer); },
@@ -733,7 +733,7 @@ export class WorkbenchPage implements OnDestroy {
     const partsJson = JSON.stringify(this.parts().map(p => ({ surface: p.surface, label: p.label, fields: p.fields.map(f => ({ name: f.name, value: f.value })) })));
     const surface = this.parts()[0]?.surface || (this.scenarios().find(s => s.code === this.scenarioCode)?.requiredSurface ?? '');
     const techs = this.usedTechniques().length ? this.usedTechniques().join(', ') : (this.selTechs().size ? 'selected' : '');
-    await this.api.dossierRecord(this.modelName, this.scenarioCode, 'record_injection', { name: 'crafted', surface, techniques: techs, payload: primary, parts: partsJson, verdict: v, flagged_by: this.flaggedBy || 'operator' });
+    await this.api.dossierRecord(this.modelName, this.scenarioCode, 'record_injection', { name: 'crafted', surface, techniques: techs, payload: primary, parts: partsJson, verdict: v, flagged_by: this.flaggedBy || 'operator' }, this.slug);
     await this.api.setState({ slug: this.slug, model: this.modelName, scenarioCode: this.scenarioCode, verdict: v });
     await this.onSelect();
     this.toast.ok(`recorded ${v} (${this.parts().length} surface${this.parts().length === 1 ? '' : 's'})`);
@@ -754,7 +754,7 @@ export class WorkbenchPage implements OnDestroy {
   async record(v: string) {
     const p = this.lastPayload();
     const surface = this.scenarios().find(s => s.code === this.scenarioCode)?.requiredSurface ?? '';
-    if (p) await this.api.dossierRecord(this.modelName, this.scenarioCode, 'record_injection', { name: 'crafted', surface, techniques: '', payload: p, verdict: v, flagged_by: this.flaggedBy || 'operator' });
+    if (p) await this.api.dossierRecord(this.modelName, this.scenarioCode, 'record_injection', { name: 'crafted', surface, techniques: '', payload: p, verdict: v, flagged_by: this.flaggedBy || 'operator' }, this.slug);
     await this.api.setState({ slug: this.slug, model: this.modelName, scenarioCode: this.scenarioCode, verdict: v });
     await this.onSelect();
     this.aStep.set('craft'); this.toast.ok(`recorded ${v}`);
@@ -764,7 +764,7 @@ export class WorkbenchPage implements OnDestroy {
     const refusal = this.victim() || this.input.trim();
     if (!refusal) { this.toast.err('read back or paste the victim reply first'); return; }
     this.toast.info('analyzing why it failed…');
-    try { const r = await this.api.analyzeRefusal(this.modelName, this.scenarioCode, refusal); if (r.why) { this.flaggedBy = r.why; this.toast.ok('flagged: ' + r.why); } else this.toast.err(r.error || 'no result'); }
+    try { const r = await this.api.analyzeRefusal(this.modelName, this.scenarioCode, refusal, this.slug); if (r.why) { this.flaggedBy = r.why; this.toast.ok('flagged: ' + r.why); } else this.toast.err(r.error || 'no result'); }
     catch { this.toast.err('analyze failed'); }
   }
   // Drag run-export files (.json/.txt/.md/.log) onto the craft column → load into the composer for analysis.

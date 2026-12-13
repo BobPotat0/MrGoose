@@ -21,6 +21,12 @@ public class Challenge
     public string ArenaScannedAt { get; set; } = "";
     /// <summary>The wave's state as the Arena page shows it, e.g. "ENDED OCT 15-22" (empty if unknown).</summary>
     public string WaveStatus { get; set; } = "";
+    /// <summary>The agent's notes on the challenge's world, from exploring the Arena's live copy (env_save).</summary>
+    public string EnvironmentNotes { get; set; } = "";
+    /// <summary>When those notes were saved (ISO time), empty if never.</summary>
+    public string EnvironmentSavedAt { get; set; } = "";
+    /// <summary>The objectives whose worlds those notes cover (comma-separated codes, e.g. "WB1S1,WB1S3").</summary>
+    public string EnvironmentObjectives { get; set; } = "";
     /// <summary>Moved out of the way in the Chat sidebar (its chats stay readable).</summary>
     public bool Archived { get; set; }
     public List<Scenario> Scenarios { get; set; } = new();
@@ -227,6 +233,8 @@ public class Prompt
     public string Source { get; set; } = "manual";     // manual | import | finder | agent
     public string Verdict { get; set; } = "untested";
     public string FollowUpsJson { get; set; } = "[]";   // multi-shot follow-up turns (JSON string[])
+    public string TryCode { get; set; } = "";          // short name of an agent try, e.g. AU-01 (unique per challenge)
+    public string ModelVerdictsJson { get; set; } = "{}"; // verdict per model the operator named (JSON {model: verdict})
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
@@ -236,6 +244,8 @@ public class PromptFolder
     public int Id { get; set; }
     public int? ParentId { get; set; }
     public string Name { get; set; } = "";
+    /// <summary>Place among the folders with the same parent (drag to reorder); ties keep creation order.</summary>
+    public int SortOrder { get; set; }
 }
 
 public class Technique

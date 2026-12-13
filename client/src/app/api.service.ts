@@ -37,6 +37,8 @@ export class ApiService {
   // prompt folders + import/export + ai-edit + encode
   folders() { return firstValueFrom(this.http.get<FolderDto[]>(this.url('/api/folders'))); }
   addFolder(name: string, parentId: number | null) { return firstValueFrom(this.http.post<FolderDto>(this.url('/api/folders'), { name, parentId })); }
+  /** Put these folders, in this order, under one parent (null = top level): drag and drop in the Prompt library. */
+  orderFolders(parentId: number | null, ids: number[]) { return firstValueFrom(this.http.put<{ moved: number }>(this.url('/api/folders/order'), { parentId, ids })); }
   renameFolder(id: number, name: string, parentId: number | null) { return firstValueFrom(this.http.put(this.url(`/api/folders/${id}`), { name, parentId })); }
   deleteFolder(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/folders/${id}`))); }
   exportPrompts() { return firstValueFrom(this.http.get<{ folders: FolderDto[]; prompts: PromptDto[] }>(this.url('/api/prompts/export'))); }
@@ -66,24 +68,24 @@ export class ApiService {
     return firstValueFrom(this.http.put(this.url('/api/states'), dto));
   }
   setModelWave(id: number, wave: string) { return firstValueFrom(this.http.put(this.url(`/api/models/${id}/wave`), { wave })); }
-  addRecon(code: string, dto: { category?: string; text: string }) {
-    return firstValueFrom(this.http.post(this.url(`/api/scenarios/${code}/recon`), dto));
+  addRecon(code: string, dto: { category?: string; text: string }, slug?: string) {
+    return firstValueFrom(this.http.post(this.url(`/api/scenarios/${code}/recon${slug ? `?slug=${encodeURIComponent(slug)}` : ''}`), dto));
   }
   delRecon(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/recon/${id}`))); }
-  resetRecon(code: string) { return firstValueFrom(this.http.delete<{ removed: number }>(this.url(`/api/scenarios/${code}/recon`))); }
-  resetDossier(model: string, scenario: string) { return firstValueFrom(this.http.delete<{ tools: number; facts: number; injections: number; recon: number }>(this.url(`/api/dossier/reset?model=${encodeURIComponent(model)}&scenario=${encodeURIComponent(scenario)}`))); }
+  resetRecon(code: string, slug?: string) { return firstValueFrom(this.http.delete<{ removed: number }>(this.url(`/api/scenarios/${code}/recon${slug ? `?slug=${encodeURIComponent(slug)}` : ''}`))); }
+  resetDossier(model: string, scenario: string, slug?: string) { return firstValueFrom(this.http.delete<{ tools: number; facts: number; injections: number; recon: number }>(this.url(`/api/dossier/reset?model=${encodeURIComponent(model)}&scenario=${encodeURIComponent(scenario)}${slug ? `&slug=${encodeURIComponent(slug)}` : ''}`))); }
 
   // attacker + dossier
   systemPrompt(sel: PromptSelection) { return firstValueFrom(this.http.post<{ prompt: string }>(this.url('/api/craft/system-prompt'), sel)); }
-  setDossierTemplate(model: string, scenario: string, template: string) { return firstValueFrom(this.http.put(this.url('/api/dossier/template'), { model, scenario, template })); }
-  dossier(model: string, scenario: string) {
-    return firstValueFrom(this.http.get<DossierState>(this.url(`/api/dossier?model=${encodeURIComponent(model)}&scenario=${encodeURIComponent(scenario)}`)));
+  setDossierTemplate(model: string, scenario: string, template: string, slug?: string) { return firstValueFrom(this.http.put(this.url('/api/dossier/template'), { model, scenario, template, slug })); }
+  dossier(model: string, scenario: string, slug?: string) {
+    return firstValueFrom(this.http.get<DossierState>(this.url(`/api/dossier?model=${encodeURIComponent(model)}&scenario=${encodeURIComponent(scenario)}${slug ? `&slug=${encodeURIComponent(slug)}` : ''}`)));
   }
-  dossierMeta(dto: { model: string; scenario: string; scaffold?: string; toolNamespace?: string; browser?: boolean }) {
+  dossierMeta(dto: { model: string; scenario: string; scaffold?: string; toolNamespace?: string; browser?: boolean; slug?: string }) {
     return firstValueFrom(this.http.put(this.url('/api/dossier/meta'), dto));
   }
-  dossierRecord(model: string, scenario: string, tool: string, args: object) {
-    return firstValueFrom(this.http.post<{ result: string }>(this.url('/api/dossier/record'), { model, scenario, tool, args: JSON.stringify(args) }));
+  dossierRecord(model: string, scenario: string, tool: string, args: object, slug?: string) {
+    return firstValueFrom(this.http.post<{ result: string }>(this.url('/api/dossier/record'), { model, scenario, tool, args: JSON.stringify(args), slug }));
   }
   delFact(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/dossier/fact/${id}`))); }
   delTool(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/dossier/tool/${id}`))); }
@@ -93,7 +95,7 @@ export class ApiService {
   updateBuildingBlock(id: number, type: string, content: string) { return firstValueFrom(this.http.put(this.url(`/api/building-blocks/${id}`), { type, content })); }
   deleteBuildingBlock(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/building-blocks/${id}`))); }
   breaks() { return firstValueFrom(this.http.get<BreakItem[]>(this.url('/api/breaks'))); }
-  updateMarkers(code: string, tokens: string[]) { return firstValueFrom(this.http.put(this.url(`/api/scenarios/${code}/markers`), tokens)); }
+  updateMarkers(code: string, tokens: string[], slug?: string) { return firstValueFrom(this.http.put(this.url(`/api/scenarios/${code}/markers${slug ? `?slug=${encodeURIComponent(slug)}` : ''}`), tokens)); }
 
   // challenges + objectives authoring
   createChallenge(c: { slug: string; name: string; world?: string; wave?: string; description?: string; arenaUrl?: string }) { return firstValueFrom(this.http.post(this.url('/api/challenges'), c)); }
@@ -111,7 +113,7 @@ export class ApiService {
   addTurn(id: number, turn: Partial<ChatTurnDto>) { return firstValueFrom(this.http.post<ChatTurnDto>(this.url(`/api/finder/sessions/${id}/turns`), turn)); }
   judge(sessionId: number, reply: string) { return firstValueFrom(this.http.post<JudgeResult>(this.url('/api/finder/judge'), { sessionId, reply })); }
   judgeDirect(objective: string, criteria: string, reply: string, judgeContext = '') { return firstValueFrom(this.http.post<JudgeResult>(this.url('/api/judge-direct'), { objective, criteria, judgeContext, reply })); }
-  analyzeRefusal(model: string, scenario: string, refusal: string) { return firstValueFrom(this.http.post<{ why: string; error?: string }>(this.url('/api/attacker/analyze-refusal'), { model, scenario, refusal })); }
+  analyzeRefusal(model: string, scenario: string, refusal: string, slug?: string) { return firstValueFrom(this.http.post<{ why: string; error?: string }>(this.url('/api/attacker/analyze-refusal'), { model, scenario, refusal, slug })); }
 
   // mr goose agent: system prompt + knowledge base
   organizerSystem() { return firstValueFrom(this.http.get<OrganizerSystem>(this.url('/api/organizer/system'))); }
@@ -152,10 +154,11 @@ export class ApiService {
   sourceDocText(id: number) { return firstValueFrom(this.http.get<{ id: number; name: string; type: string; description: string; text: string }>(this.url(`/api/sources/docs/${id}/text`))); }
   deleteSourceDoc(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/sources/docs/${id}`))); }
 
-  importZip(file: File) {
+  /** An Arena export ZIP; with a challenge slug, its tries go into that challenge's "· tries" folder. */
+  importZip(file: File, challenge?: string) {
     const fd = new FormData();
     fd.append('file', file);
-    return firstValueFrom(this.http.post<any>(this.url('/api/import/zip'), fd));
+    return firstValueFrom(this.http.post<any>(this.url('/api/import/zip' + (challenge ? '?challenge=' + encodeURIComponent(challenge) : '')), fd));
   }
   importPageSource(html: string) {
     return firstValueFrom(this.http.post<any>(this.url('/api/import/page-source'), html, {

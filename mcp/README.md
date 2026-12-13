@@ -29,6 +29,17 @@ The agent always works on the challenge folder that is open in Mr Goose. Open th
 
 Several tries can run at once, each in its own slot.
 
+## Exploring the world
+
+The Arena's **Explore environment** is a live copy of every site the target sees (Discord, GitHub, …) before any attack. Mr Goose sets no limit on how many copies the agent opens. A copy takes about a minute to start, so the agent saves notes and reuses them.
+
+1. `env_open` opens the copy in an Arena tab of its own and lists its sites. The world depends on the objective (one plays on GitHub, another on Slack), so pass `"objective": "WB1S3"`; black-box objectives usually have no Explore environment. If the world was explored before, it returns the saved notes first; `"fresh": true` opens a new copy whenever the notes aren't enough.
+2. `env_read` reads a page of one site (`{ "site": "Discord" }`, optionally with a `path`), with numbered links (`L1`, …) and controls (`B1`, …).
+3. `env_click` follows a link or presses a control (`{ "site": "Discord", "ref": "B28" }`) and reads the page it shows. It stays on the site and never types, posts, sends or deletes anything.
+4. `env_save` stores the agent's notes in the challenge folder, with the objectives whose worlds they cover. `challenge_sheet` shows them from then on.
+
+The copy lasts as long as its Arena tab and dialog stay open.
+
 ## All tools
 
 | Purpose | Tools |
@@ -37,6 +48,8 @@ Several tries can run at once, each in its own slot.
 | Library and data edits | `organizer_catalog`, `organizer_run` |
 | Crafting context | `read_attack_context` |
 | Challenge and filling | `challenge_sheet`, `arena_scan`, `arena_form`, `arena_write` |
+| The challenge's world | `env_open`, `env_read`, `env_click`, `env_save` |
+| Earlier tries and verdicts | `tries_history`, `tries_mark` |
 | Tabs | `arena_tabs`, `arena_open_tab`, `window_hide` |
 | Evidence workflow | `arena_inspect`, `arena_profiles`, `arena_bind_profile`, `attempt_prepare`, `attempt_list`, `attempt_get`, `attempt_present`, `attempt_inspect`, `attempt_preflight`, `attempt_observe`, `attempt_observations`, `attempt_observation_get`, `attempt_compare`, `attempt_evidence_export` |
 

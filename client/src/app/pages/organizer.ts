@@ -5,6 +5,7 @@ import { ArenaService } from '../arena.service';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { OrganizerChatStore, ViewItem } from '../organizer-chat.store';
+import type { ConfirmCard } from '../organizer-chat-history';
 import type { AgentConversation } from '../organizer-chat-history';
 import { OrganizerFilesComponent } from '../organizer-files.component';
 import { InspectorComponent } from '../inspector.component';
@@ -222,8 +223,26 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
             } @else if (b.v.type === 'user') {
               <div class="msg-you" [class.fresh]="b.i >= freshFrom()"><div class="bubble">{{ b.v.text }}</div>@if (b.v.context) { <div class="ctx-line">{{ b.v.context }}</div> }</div>
             } @else if (b.v.type === 'arena') {
-              <div class="arena-note" [class.fresh]="b.i >= freshFrom()"><span class="arena-dot" aria-hidden="true"></span><span>{{ b.v.text }}</span>
-                <button type="button" class="link" (click)="arena.show()">Show</button></div>
+              <div class="arena-note" [class.fresh]="b.i >= freshFrom()"><span class="arena-dot" aria-hidden="true"></span>
+                <button type="button" class="arena-go" (click)="chat.showTab(b.v)" [title]="b.v.tab ? 'Go to this tab in the Arena' : 'Show the Arena'"><span>{{ b.v.text }}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+              </div>
+            } @else if (b.v.type === 'confirm' && b.v.confirm) {
+              @if (b.v.confirm.state === 'pending') {
+                <div class="confirm-card" [class.fresh]="b.i >= freshFrom()" role="group" aria-label="The agent asks before deleting">
+                  <div class="confirm-top"><span class="confirm-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg></span>
+                    <div class="confirm-title">{{ b.v.confirm.action }}{{ b.v.confirm.subject ? ' ' : '' }}@if (b.v.confirm.subject) {<b>{{ b.v.confirm.subject }}</b>}?</div></div>
+                  @if (b.v.confirm.what) { <div class="confirm-what">{{ b.v.confirm.what }}</div> }
+                  <div class="confirm-why">@if (b.v.confirm.reason) { The agent’s reason: <q>{{ b.v.confirm.reason }}</q> } @else { The agent gave no reason. }</div>
+                  <div class="confirm-row">
+                    <button type="button" class="confirm-keep" (click)="chat.answerConfirm(b.v.confirm.id, 'declined')">Keep it</button>
+                    <button type="button" class="confirm-del" (click)="chat.answerConfirm(b.v.confirm.id, 'approved')">{{ b.v.confirm.action.startsWith('Delete') ? 'Delete' : 'Go ahead' }}</button>
+                  </div>
+                </div>
+                <div class="confirm-wait" role="status">Waiting for you · nothing is deleted until you choose</div>
+              } @else {
+                <div class="confirm-done" [class.gone]="b.v.confirm.state === 'approved'"><span class="confirm-dot" aria-hidden="true"></span>
+                  <span>{{ confirmLead(b.v.confirm) }}@if (b.v.confirm.subject) { <b>{{ b.v.confirm.subject }}</b>}</span><span class="confirm-when">{{ confirmWhen[b.v.confirm.state] }}</span></div>
+              }
             } @else if (b.v.type === 'file' && b.v.file) {
               <button class="file-card" [class.fresh]="b.i >= freshFrom()" type="button" (click)="openFile(b.v.file)"><span class="file-card-icon" aria-hidden="true">▤</span><span><strong>{{ b.v.file.name }}</strong><small>{{ b.v.file.source === 'upload' ? 'Uploaded by you' : 'Created by the agent' }} · Open preview</small></span></button>
             } @else if (b.v.type === 'techniques') {
@@ -712,6 +731,13 @@ export class OrganizerPage implements OnDestroy {
     return out;
   });
   isLast(b: Block) { const all = this.blocks(); return all[all.length - 1] === b; }
+  /** "Deleted · challenge " / "Not deleted · folder " (subject follows in bold); non-delete actions read Done / Not done. */
+  confirmLead(c: ConfirmCard) {
+    const del = c.action.startsWith('Delete ');
+    const what = del ? c.action.slice(7) : c.action;
+    return `${c.state === 'approved' ? (del ? 'Deleted' : 'Done') : (del ? 'Not deleted' : 'Not done')} · ${what}${c.subject ? ' ' : ''}`;
+  }
+  readonly confirmWhen: Record<string, string> = { approved: 'you approved', declined: 'you kept it', stopped: 'the turn was stopped', expired: 'no answer in 10 minutes', pending: '' };
   /** Nothing has come back since the operator's message: show "Thinking…" instead of silence. */
   readonly waitingFirst = computed(() => { const last = this.blocks().at(-1); return !last || (last.kind === 'item' && last.v.type === 'user'); });
 

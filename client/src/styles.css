@@ -332,8 +332,47 @@ mg-assistant .chip-x:hover { color: var(--red); }
 
 /* Chat: one line after the agent filled/opened something in the Arena browser */
 mg-assistant .arena-note { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: 13px; color: var(--text-dim); }
-mg-assistant .arena-note .link { margin-left: auto; }
-mg-assistant .arena-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ai); box-shadow: 0 0 0 4px rgba(164,139,255,.15); flex: none; }
+mg-assistant .arena-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ai); box-shadow: 0 0 0 4px rgba(164,139,255,.15); flex: none; transition: background .3s, box-shadow .3s; }
+mg-assistant .arena-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: color .2s; }
+mg-assistant .arena-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+mg-assistant .arena-go svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; opacity: .5; transition: transform .25s var(--spring), opacity .2s; }
+mg-assistant .arena-go:hover { color: var(--text); }
+mg-assistant .arena-go:hover svg { opacity: 1; transform: translateX(2px); }
+
+/* Prompt Library tree: drag and drop. Inside a folder = lime outline; before/after a folder = lime line. */
+mg-prompts .tree-row { border-radius: 6px; transition: box-shadow .15s, opacity .15s; }
+mg-prompts .tree-row.drop-in { box-shadow: inset 0 0 0 1.5px var(--lime); background: rgba(182,242,61,.06) !important; }
+mg-prompts .tree-row.drop-before { box-shadow: inset 0 2px 0 var(--lime); }
+mg-prompts .tree-row.drop-after { box-shadow: inset 0 -2px 0 var(--lime); }
+mg-prompts .drop-root { margin-top: 8px; padding: 10px; border-radius: 8px; border: 1px dashed var(--border-strong); color: var(--text-mute); font-size: 12px; text-align: center; transition: border-color .15s, color .15s, background .15s; }
+mg-prompts .drop-root.on { border-color: var(--lime); color: var(--text); background: rgba(182,242,61,.06); }
+
+/* Chat: an agent asks before a tool removes data (o-confirm-delete.html). Red only here; nothing is preselected. */
+mg-assistant .confirm-card { display: grid; gap: 10px; margin: 0 0 10px; padding: 16px 16px 14px 18px; border-radius: 14px; background: rgba(17,18,20,.96); box-shadow: inset 0 0 0 1px rgba(239,107,107,.28); }
+mg-assistant .confirm-top { display: flex; align-items: center; gap: 10px; }
+mg-assistant .confirm-ico { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: rgba(239,107,107,.12); color: var(--red); flex: none; }
+mg-assistant .confirm-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+mg-assistant .confirm-title { flex: 1; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+mg-assistant .confirm-title b { font-weight: 600; }
+mg-assistant .confirm-what { color: var(--text-dim); font-size: 14px; padding-left: 38px; }
+mg-assistant .confirm-why { color: var(--text-mute); font-size: 13px; padding-left: 38px; overflow-wrap: anywhere; }
+mg-assistant .confirm-why q { color: var(--text-dim); quotes: "\201C" "\201D"; }
+mg-assistant .confirm-row { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+mg-assistant .confirm-row button { height: 34px; padding: 0 15px; border: 0; border-radius: 9px; font: 14px var(--sans); cursor: pointer; transition: background .2s, color .2s, transform .2s var(--pop); }
+mg-assistant .confirm-row button:active { transform: scale(.96); }
+mg-assistant .confirm-row button:focus-visible { outline: 2px solid var(--border-strong); outline-offset: 2px; }
+mg-assistant .confirm-keep { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+mg-assistant .confirm-keep:hover { background: var(--surface-2); }
+mg-assistant .confirm-del { background: rgba(239,107,107,.14); color: var(--red); box-shadow: inset 0 0 0 1px rgba(239,107,107,.4); font-weight: 500; }
+mg-assistant .confirm-del:hover { background: rgba(239,107,107,.22); }
+mg-assistant .confirm-wait { display: flex; align-items: center; gap: 8px; margin: 0 0 22px; color: var(--text-mute); font-size: 13px; }
+mg-assistant .confirm-wait::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-mute); }
+mg-assistant .confirm-done { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: 13px; color: var(--text-dim); }
+mg-assistant .confirm-done b { color: var(--text); font-weight: 500; }
+mg-assistant .confirm-done > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+mg-assistant .confirm-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-mute); flex: none; }
+mg-assistant .confirm-done.gone .confirm-dot { background: var(--red); }
+mg-assistant .confirm-when { color: var(--text-mute); font-size: 12.5px; white-space: nowrap; }
 
 /* First-run welcome (welcome.component.ts): full window over the app, dot grid, goose built pixel by pixel */
 @property --wl-r { syntax: '<length>'; inherits: false; initial-value: 0px; }

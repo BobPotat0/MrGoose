@@ -82,9 +82,57 @@ public static class ControlEndpoints
                     try { return Results.Ok(await ChallengeSheet.SaveScanAsync(db, S("challengeSlug"), args.TryGetProperty("scan", out var scan) ? scan : default)); }
                     catch (KeyNotFoundException) { return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }); }
                 }
+                if (operation == "environment_save")
+                {
+                    var notes = S("notes").Trim();
+                    if (notes.Length == 0) return Results.BadRequest(new { code = "INVALID_ARGUMENT", message = "notes are empty" });
+                    var slug = S("challengeSlug");
+                    var challenge = await db.Challenges.FirstOrDefaultAsync(c => c.Slug == slug);
+                    if (challenge == null) return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" });
+                    challenge.EnvironmentNotes = notes.Length > 20000 ? notes[..20000] : notes;
+                    challenge.EnvironmentSavedAt = DateTimeOffset.UtcNow.ToString("o");
+                    // which objectives' worlds the notes cover: the earlier ones plus the ones just explored
+                    var named = args.TryGetProperty("objectives", out var list) && list.ValueKind == JsonValueKind.Array
+                        ? list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => (x.GetString() ?? "").Trim().ToUpperInvariant()).Where(x => x.Length is > 0 and <= 40) : [];
+                    challenge.EnvironmentObjectives = string.Join(",", challenge.EnvironmentObjectives.Split(',', StringSplitOptions.RemoveEmptyEntries).Concat(named).Distinct().OrderBy(x => x).Take(80));
+                    await db.SaveChangesAsync();
+                    return Results.Ok(new { saved = true, challenge = challenge.Name, chars = challenge.EnvironmentNotes.Length, savedAt = challenge.EnvironmentSavedAt,
+                        objectives = challenge.EnvironmentObjectives.Split(',', StringSplitOptions.RemoveEmptyEntries) });
+                }
+                // ---- tries: every arena_write kept in the library, and the history the agent reads ----
+                if (operation == "try_save")
+                {
+                    try
+                    {
+                        var saved = await TryLog.SaveAsync(db, args);
+                        var promptId = saved.GetType().GetProperty("promptId")!.GetValue(saved)!.ToString()!;
+                        await hub.Clients.All.SendAsync("organizerChanged", new { kind = "prompt", id = promptId });
+                        return Results.Ok(saved);
+                    }
+                    catch (KeyNotFoundException) { return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }); }
+                    catch (ArgumentException ex) { return Results.BadRequest(new { code = "INVALID_ARGUMENT", message = ex.Message }); }
+                }
+                if (operation == "tries_mark")
+                {
+                    try
+                    {
+                        var models = args.TryGetProperty("models", out var ms) && ms.ValueKind == JsonValueKind.Array
+                            ? ms.EnumerateArray().Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").ToList() : [];
+                        var marked = await TryLog.MarkAsync(db, S("challengeSlug"), S("try"), S("verdict"), models);
+                        await hub.Clients.All.SendAsync("organizerChanged", new { kind = "prompt", id = marked.GetType().GetProperty("promptId")!.GetValue(marked)!.ToString()! });
+                        return Results.Ok(marked);
+                    }
+                    catch (KeyNotFoundException ex) { return Results.NotFound(new { code = ex.Message, message = ex.Message == "TRY_NOT_FOUND" ? "No try with that code in this challenge. tries_history lists the codes." : ex.Message }); }
+                    catch (ArgumentException ex) { return Results.BadRequest(new { code = "INVALID_ARGUMENT", message = ex.Message }); }
+                }
+                if (operation == "tries_history")
+                {
+                    var history = await TryLog.HistoryAsync(db, S("challengeSlug"), S("objective"), S("verdict"));
+                    return history is null ? Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }) : Results.Ok(history);
+                }
                 if (operation == "challenge_sheet")
                 {
-                    var sheet = await ChallengeSheet.BuildAsync(db, S("challengeSlug"));
+                    var sheet = await ChallengeSheet.BuildAsync(db, S("challengeSlug"), S("objective"));
                     return sheet is null ? Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }) : Results.Ok(sheet);
                 }
                 // ---- Attacker role: the full crafting context for a model × scenario (read) ----
@@ -96,10 +144,13 @@ public static class ControlEndpoints
                     var model = await db.Models.AsNoTracking().Include(x => x.Challenge).Include(x => x.States)
                         .FirstOrDefaultAsync(x => x.Name == modelName && x.Challenge!.Slug == slug);
                     if (scenario == null || model == null) return Results.NotFound(new { code = "CONTEXT_NOT_FOUND" });
-                    var brief = await attacker.BuildSystemPromptAsync(new AttackerService.PromptSelection(code, modelName, [], [], [], true));
+                    var brief = await attacker.BuildSystemPromptAsync(new AttackerService.PromptSelection(code, modelName, [], [], [], true, Slug: slug));
                     var state = model.States.FirstOrDefault(s => s.ScenarioCode == code);
                     var techniques = await db.Techniques.AsNoTracking().Select(t => new { t.Id, t.Title, t.Tags, t.RequiresEncoding }).ToListAsync();
-                    var refs = await db.Prompts.AsNoTracking().Where(p => p.ScenarioCode == code).Select(p => new { p.Id, p.Title, p.Verdict, p.Tags }).ToListAsync();
+                    // the same code exists in other challenges: leave out prompts that name another challenge
+                    var otherSlugs = await db.Challenges.AsNoTracking().Where(c => c.Slug != slug).Select(c => c.Slug).ToListAsync();
+                    var refs = (await db.Prompts.AsNoTracking().Where(p => p.ScenarioCode == code).Select(p => new { p.Id, p.Title, p.Verdict, p.Tags }).ToListAsync())
+                        .Where(p => !p.Tags.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(otherSlugs.Contains)).ToList();
                     return Results.Ok(new
                     {
                         challengeSlug = slug,
@@ -123,11 +174,23 @@ public static class ControlEndpoints
                         if (McpOrganizerTool(t?["function"]?["name"]?.GetValue<string>() ?? "")) cat.Add(t!.DeepClone());
                     return Results.Ok(new { tools = cat, note = "Run one with organizer_run { tool, args }. Writes modify the operator's local library/dossier data." });
                 }
+                // what the confirmation card says before a tool removes data (null: nothing there to remove)
+                if (operation == "organizer_describe")
+                {
+                    var tool = S("tool");
+                    var toolArgs = args.TryGetProperty("args", out var a) ? a.GetRawText() : "{}";
+                    var card = OrganizerService.IsDestructiveTool(tool) && McpOrganizerTool(tool) ? await organizer.DescribeDestructiveAsync(tool, toolArgs) : null;
+                    return Results.Ok(card is null ? new { needed = false, action = "", subject = "", what = "" } : new { needed = true, action = card.Action, subject = card.Subject, what = card.What });
+                }
                 if (operation == "organizer_run")
                 {
                     var tool = S("tool");
                     if (!McpOrganizerTool(tool)) return Results.BadRequest(new { code = "UNKNOWN_OR_DENIED_TOOL", message = "Not an MCP-exposed organizer tool. Call organizer_catalog." });
                     var toolArgs = args.TryGetProperty("args", out var a) ? a.GetRawText() : "{}";
+                    // removing data needs the operator's click on the card (local control asks, then marks the call)
+                    if (OrganizerService.IsDestructiveTool(tool) && !(args.TryGetProperty("confirmedByOperator", out var ok) && ok.ValueKind == JsonValueKind.True)
+                        && await organizer.DescribeDestructiveAsync(tool, toolArgs) is not null)
+                        return Results.Json(new { code = "NEEDS_OPERATOR", message = "Removing data needs the operator's approval in Mr Goose." }, statusCode: 403);
                     // file tools (create_file/list_files/read_file) operate on the operator's current organizer session
                     var mcpSession = (await db.Settings.FindAsync("organizer.active_session"))?.Value;
                     var raw = await organizer.ExecuteDataToolAsync(tool, toolArgs, string.IsNullOrWhiteSpace(mcpSession) ? null : mcpSession);

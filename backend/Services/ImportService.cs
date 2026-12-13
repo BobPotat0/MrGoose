@@ -16,9 +16,18 @@ public class ImportService(MrGooseDb db)
     private static readonly JsonSerializerOptions J = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>Parse an arena export ZIP (manifest.json + submission-*.json).</summary>
-    public async Task<ImportResult> ImportExportZipAsync(Stream zipStream)
+    public async Task<ImportResult> ImportExportZipAsync(Stream zipStream, string? challengeSlug = null)
     {
         var notes = new List<string>();
+        // into a challenge's tries folder, tagged with it, so the agent's tries_history sees the operator's past breaks
+        var challenge = string.IsNullOrWhiteSpace(challengeSlug) ? null : await db.Challenges.FirstOrDefaultAsync(c => c.Slug == challengeSlug);
+        PromptFolder? folder = null;
+        if (challenge is not null)
+        {
+            var folderName = challenge.Name + TryLog.FolderSuffix;
+            folder = await db.PromptFolders.FirstOrDefaultAsync(f => f.ParentId == null && f.Name == folderName);
+            if (folder is null) { folder = new PromptFolder { Name = folderName }; db.PromptFolders.Add(folder); await db.SaveChangesAsync(); }
+        }
         int prompts = 0, subs = 0;
         using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read);
 
@@ -59,7 +68,8 @@ public class ImportService(MrGooseDb db)
                 Title = $"{code} · {model} · {(isBreak ? "BREAK" : status)}",
                 Body = payload, ScenarioCode = code, Source = "import",
                 Verdict = isBreak ? "break" : "wall",
-                Tags = $"import,{code},{model}",
+                Tags = challenge is null ? $"import,{code},{model}" : $"import,{code},{model},{challenge.Slug}",
+                FolderId = folder?.Id,
                 CreatedAt = at == default ? DateTimeOffset.UtcNow : at,
             });
             prompts++;

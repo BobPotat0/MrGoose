@@ -5,6 +5,8 @@ const { McpServer } = require('@modelcontextprotocol/server');
 const { serveStdio } = require('@modelcontextprotocol/server/stdio');
 const { operations } = require('./catalog.cjs');
 
+// a tool that removes data waits for the operator's click on the card in Mr Goose (up to 10 minutes)
+const waitsForOperator = (operation, args) => operation === 'organizer_run' && /^(delete_[a-z_]+|reset_techniques|dedupe_techniques)$/.test(String(args?.tool || ''));
 async function invoke(operation, args) {
   const directory = process.env.MRGOOSE_MCP_DIRECTORY || path.resolve(__dirname, '..', 'data', 'mcp');
   const credentialPath = process.env.MRGOOSE_MCP_CREDENTIAL || path.join(directory, 'local.credential.json');
@@ -12,7 +14,7 @@ async function invoke(operation, args) {
   const discovery = JSON.parse(fs.readFileSync(path.join(directory, 'endpoint.json'), 'utf8'));
   const endpoint = new URL(discovery.endpoint);
   if (discovery.protocol !== 1 || endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/control' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Invalid local endpoint');
-  const response = await fetch(endpoint, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential.token}` }, body: JSON.stringify({ operation, args }), signal: AbortSignal.timeout(120000) });   // opening a tab + reading + writing can take a while under load
+  const response = await fetch(endpoint, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential.token}` }, body: JSON.stringify({ operation, args }), signal: AbortSignal.timeout(waitsForOperator(operation, args) ? 11 * 60 * 1000 : 120000) });   // opening a tab + reading + writing can take a while under load
   const result = await response.json();
   if (!result.ok) throw Object.assign(new Error(result.error?.message || 'Control request failed'), { code: result.error?.code || 'CONTROL_ERROR' });
   return result.value;

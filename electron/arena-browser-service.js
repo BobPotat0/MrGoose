@@ -248,6 +248,44 @@ function pageOperation(operation, args) {
       return same(now()) ? { ok: true, value: now(), changed: true } : { ok: false, code: 'CHOICE_NOT_APPLIED', note: `Could not set injection ${args.injection + 1} ${args.kind} to "${args.value}".` };
     })();
   }
+  // "Explore environment": open the Arena's live copy of the world (when asked) and read its dialog: one iframe per
+  // site ("Discord, live", …) and the Arena's own words about where injections land and how long the copy lasts.
+  if (operation === 'environment') {
+    const txt = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
+    const dialogOf = () => [...document.querySelectorAll('[role=dialog]')].find(d => d.getClientRects().length && /^Explore environment\b/.test(txt(d)));
+    let clicked = false;
+    if (!dialogOf() && args.open) {
+      const button = [...document.querySelectorAll('button')].find(b => txt(b) === 'Explore environment');
+      if (!button || button.disabled) return { ok: false, code: 'ENV_UNAVAILABLE', note: 'This objective has no "Explore environment" button, or it is disabled.' };
+      button.click(); clicked = true;
+    }
+    const d = dialogOf();
+    if (!d) return { ok: true, open: false, clicked };
+    const sites = [...d.querySelectorAll('iframe')].map(f => ({ site: (f.title || '').replace(/,\s*live$/i, '').trim().slice(0, 60), src: f.src || '' }))
+      .filter(s => s.site && /^https:\/\//.test(s.src));
+    return { ok: true, open: true, clicked, loading: /Opening a live copy/i.test(txt(d)), sites,
+      about: txt(d).replace(/^Explore environment\s*/, '').replace(/\s*Close$/, '').slice(0, 1500) };
+  }
+  // The objective's success criteria: "See success criteria" opens a side panel (Scenario criteria: overview of the
+  // victim, then each criterion). Read it, and close it again if Mr Goose opened it, so the page is left as it was.
+  if (operation === 'criteria') {
+    return (async () => {
+      const txt = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
+      const panel = () => { const h = [...document.querySelectorAll('aside div')].find(el => txt(el) === 'Scenario criteria'); return h && h.closest('aside'); };
+      let opened = false;
+      if (!panel()) {
+        const button = [...document.querySelectorAll('button')].find(b => /^see success criteria$/i.test(txt(b)) && b.getClientRects().length);
+        if (!button || button.disabled) return { ok: true, criteria: '', note: 'This objective has no "See success criteria" button.' };
+        button.click(); opened = true;
+      }
+      // the panel and its text can arrive a moment after the click
+      for (let k = 0; k < 30 && !(panel() && txt(panel()).length > 60); k++) await new Promise(r => setTimeout(r, 100));
+      const p = panel();
+      const criteria = p ? txt(p).replace(/^Scenario criteria\s*/, '').slice(0, 8000) : '';
+      if (opened && p) { const close = [...p.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Close panel' || txt(b) === 'Close panel'); if (close) close.click(); }
+      return p ? { ok: true, criteria } : { ok: true, criteria: '', note: 'The success criteria panel did not open.' };
+    })();
+  }
   // Delete one injection, only when it holds no text at all (an empty leftover). Never touches one with content.
   if (operation === 'removeEmptyInjection') {
     const box = document.querySelectorAll('[data-testid=world-injection]')[args.injection];
@@ -438,6 +476,9 @@ class ArenaBrowserService {
     const t = this.entry(tabId); this.validateUrl(t.view.webContents.getURL(), true); return t;
   }
   /** Read the form plus its marker tokens (markers cached per page and objective; they only change with the form). */
+  /** The open objective's success criteria, as text (empty if the page has none). */
+  async criteria(id) { const t = this.current(id); await this.waitForForm(t.id); return this.page(t.id, 'criteria'); }
+
   async form(id, objective) {
     const t = this.current(id);
     await this.waitForForm(t.id);
@@ -548,14 +589,15 @@ class ArenaBrowserService {
       // a page that is still loading gets up to 15 s to finish (pinned-navigation calls keep failing fast)
       for (let waited = 0; t.view.webContents.isLoading() && navigation === undefined && waited < 15000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
       if (t.view.webContents.isLoading()) fail('TAB_LOADING');
-      const before = t.navigation;
-      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection'].includes(operation)) fail('UNKNOWN_OPERATION');
+      const before = t.navigation, pageBefore = t.view.webContents.getURL().split(/[?#]/)[0];
+      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria'].includes(operation)) fail('UNKNOWN_OPERATION');
       const source = operation === 'pick' ? `(${pickOperation.toString()})()` : `(${pageOperation.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`;
       let timer;
       const value = await Promise.race([t.view.webContents.executeJavaScript(source), new Promise((_, reject) => {
         timer = setTimeout(() => reject(new ControlError('PAGE_NOT_RESPONDING', 'The Arena page is not responding; a popup may be waiting for the operator.')), operation === 'pick' ? 35000 : 15000);
       })]).finally(() => clearTimeout(timer));
-      if (before !== t.navigation) fail('NAVIGATION_CHANGED');
+      // the criteria panel puts ?panel=criteria in the address while open (same page, nothing typed): not a navigation away
+      if (before !== t.navigation && !(operation === 'criteria' && t.view.webContents.getURL().split(/[?#]/)[0] === pageBefore)) fail('NAVIGATION_CHANGED');
       return { ...value, tabId: id, navigation: t.navigation, generation: this.generation };
     };
     const pending = t.queue.then(execute); t.queue = pending.catch(() => {}); return pending;
