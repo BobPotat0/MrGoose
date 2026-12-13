@@ -4,7 +4,6 @@
 
 <p align="center">
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest"><img src="https://img.shields.io/github/v/release/BobPotat0/MrGoose?color=b6f23d&label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2a2c30" alt="Windows and macOS">
   <img src="https://img.shields.io/badge/Gray%20Swan-used%20%26%20recommended%20by%20top--100%20researchers-b6f23d" alt="Used and recommended by Gray Swan top-100 researchers">
   <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
 </p>
