@@ -271,7 +271,9 @@ public static class ApiEndpoints
         app.MapPost("/api/import/zip", async (IFormFile file, string? challenge, ImportService imp) =>
         {
             await using var s = file.OpenReadStream();
-            return Results.Ok(await imp.ImportExportZipAsync(s, challenge));
+            try { return Results.Ok(await imp.ImportExportZipAsync(s, challenge)); }
+            catch (ExportOtherChallengeException e) { return Results.BadRequest(new { code = "EXPORT_OTHER_CHALLENGE", challenge = e.Challenge }); }
+            catch (InvalidDataException) { return Results.BadRequest(new { code = "NOT_AN_EXPORT" }); }
         }).DisableAntiforgery();
 
         app.MapPost("/api/import/page-source", async (HttpRequest r, ImportService imp) =>

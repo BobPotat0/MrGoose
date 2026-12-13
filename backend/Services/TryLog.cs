@@ -37,7 +37,7 @@ public static partial class TryLog
     }
 
     /// <summary>Next free code for a prefix among the challenge's tries: AU-01, AU-02…</summary>
-    static async Task<string> NextCodeAsync(MrGooseDb db, int folderId, string slug, string prefix)
+    internal static async Task<string> NextCodeAsync(MrGooseDb db, int folderId, string slug, string prefix)
     {
         var used = await db.Prompts.AsNoTracking().Where(p => (p.FolderId == folderId || p.Tags.Contains(slug)) && p.TryCode.StartsWith(prefix + "-"))
             .Select(p => p.TryCode).ToListAsync();
@@ -45,7 +45,7 @@ public static partial class TryLog
         return $"{prefix}-{max + 1:00}";
     }
 
-    static async Task<PromptFolder?> FolderAsync(MrGooseDb db, Challenge challenge, bool create)
+    internal static async Task<PromptFolder?> FolderAsync(MrGooseDb db, Challenge challenge, bool create)
     {
         var name = challenge.Name + FolderSuffix;
         var folder = await db.PromptFolders.FirstOrDefaultAsync(f => f.ParentId == null && f.Name == name);

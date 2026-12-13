@@ -101,9 +101,11 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               <button type="button" role="menuitem" (click)="setArchived(m.slug)"><svg viewBox="0 0 24 24"><path d="M4 8h16v11H4zM3 4h18v4H3zM10 12h4"/></svg>{{ isArchived(m.slug) ? 'Unarchive' : 'Archive' }}</button>
               <button type="button" role="menuitem" (click)="openSheet(m.slug, 'name')"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/></svg>Rename</button>
               <button type="button" role="menuitem" (click)="menuFor.set(null); ctx.scan(m.slug)" [disabled]="ctx.scanning().has(m.slug)"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 13a8 8 0 0 0 14.5 4.5M5 3v4h4M19 21v-4h-4"/></svg>Update from Arena</button>
+              <button type="button" role="menuitem" class="import-tries" (click)="pickTries(m.slug)" [disabled]="importing()"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4.5 19h15"/></svg>Import past tries…</button>
               <button type="button" role="menuitem" (click)="openSheet(m.slug, 'url')"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>Change Arena link</button>
             </div>
           }
+          <input #triesZipEl class="tries-zip" type="file" accept=".zip,application/zip" hidden (change)="importTries($event)" />
         </aside>
       @if (sheet(); as sh) {
         <div class="chal-scrim" (click)="closeSheet()">
@@ -783,6 +785,37 @@ export class OrganizerPage implements OnDestroy {
     const dates = status.replace(/^ENDED\s*/, '').toLowerCase().replace(/^\w/, ch => ch.toUpperCase());
     return { slug: c!.slug, archived: !!c!.archived, dates };
   });
+  /** Import past tries: the operator picks an Arena export (.zip) of this challenge. Only the injected text is kept,
+   *  with the verdict the export gives, into "<challenge> · tries" where the agent's tries_history reads it. */
+  readonly importing = signal(false);
+  private importSlug = '';
+  @ViewChild('triesZipEl') private triesZipEl?: ElementRef<HTMLInputElement>;
+  pickTries(slug: string) {
+    this.menuFor.set(null);
+    this.importSlug = slug;
+    const input = this.triesZipEl?.nativeElement;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  }
+  async importTries(e: Event) {
+    const input = e.target as HTMLInputElement, file = input.files?.[0], slug = this.importSlug;
+    input.value = '';
+    if (!file || !slug) return;
+    this.importing.set(true);
+    try {
+      const r = await this.api.importZip(file, slug);
+      const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+      if (r.prompts > 0) this.toast.ok(`${n(r.prompts, 'try', 'tries')} imported · ${n(r.breaksSet, 'break', 'breaks')}${r.folder ? ` · into “${r.folder}”` : ''}`);
+      else if (r.found > 0) this.toast.info('Nothing new: the tries in this export are already in the library.');
+      else this.toast.err('No tries found in this file. Use the export from the Arena (.zip).');
+    } catch (err: any) {
+      const body = err?.error;
+      if (body?.code === 'EXPORT_OTHER_CHALLENGE') this.toast.err(`This export is from “${body.challenge}”. Import it from that challenge's menu.`);
+      else if (body?.code === 'NOT_AN_EXPORT') this.toast.err('This is not an Arena export (.zip).');
+      else this.toast.err('Could not import the tries.');
+    } finally { this.importing.set(false); }
+  }
   openMenu(e: MouseEvent, slug: string) {
     e.stopPropagation();
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
