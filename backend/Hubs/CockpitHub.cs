@@ -28,8 +28,9 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
     /// PAGE tools (arena_*) are executed by the client via the Electron bridge and returned here.</summary>
     public async Task OrganizerChat(List<ChatMsgDto> messages, string? sessionId = null)
     {
-        var key = await KeyStore.GetActiveKeyAsync(db);
         var cfg = await RoleSettings.ResolveAsync(db, "organizer");
+        var rk = await KeyStore.ResolveAsync(db, cfg.Provider);
+        var key = rk.Key;
         var model = cfg.Model;
         if (string.IsNullOrWhiteSpace(key))
         {
@@ -49,7 +50,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                 var assistant = await openRouter.StreamCompleteAsync(key, model, msgs, tools,
                     tok => Clients.Caller.SendAsync("organizerToken", tok),
                     tok => Clients.Caller.SendAsync("organizerReasoning", tok),
-                    Context.ConnectionAborted, cfg.Reasoning, cfg.Temperature);
+                    Context.ConnectionAborted, cfg.Reasoning, cfg.Temperature, baseUrl: rk.BaseUrl);
                 msgs.Add(assistant);
                 if (assistant["tool_calls"] is not JsonArray calls || calls.Count == 0) break;
 
@@ -146,7 +147,8 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
     /// completion → "finderDone". The client records the instructor turn + drives fill/send/read-back/judge.</summary>
     public async Task FinderCraft(int sessionId)
     {
-        var key = await KeyStore.GetActiveKeyAsync(db);
+        var rk = await KeyStore.ResolveAsync(db);
+        var key = rk.Key;
         var model = (await db.Settings.FindAsync("openrouter.model"))?.Value ?? "";
         if (string.IsNullOrWhiteSpace(key))
         {
@@ -171,7 +173,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
             await openRouter.StreamCompleteAsync(key, model, msgs, null,
                 tok => Clients.Caller.SendAsync("finderToken", tok),
                 tok => Clients.Caller.SendAsync("finderReasoning", tok),
-                Context.ConnectionAborted);
+                Context.ConnectionAborted, baseUrl: rk.BaseUrl);
             await Clients.Caller.SendAsync("finderDone", new { ok = true });
         }
         catch (Exception ex)
@@ -203,8 +205,9 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
         var ok = false;
         try
         {
-            var key = await KeyStore.GetActiveKeyAsync(db);
             var cfg = await RoleSettings.ResolveAsync(db, "attacker");
+            var rk = await KeyStore.ResolveAsync(db, cfg.Provider);
+            var key = rk.Key;
             var model = cfg.Model;
             if (string.IsNullOrWhiteSpace(key))
             {
@@ -223,7 +226,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                 var assistant = await openRouter.StreamCompleteAsync(key, model, messages, tools,
                     tok => Clients.Caller.SendAsync("attackerToken", new { requestId = req.RequestId, text = tok }, ct),
                     tok => Clients.Caller.SendAsync("attackerReasoning", new { requestId = req.RequestId, text = tok }, ct),
-                    ct, cfg.Reasoning, cfg.Temperature);
+                    ct, cfg.Reasoning, cfg.Temperature, baseUrl: rk.BaseUrl);
                 ct.ThrowIfCancellationRequested();
                 messages.Add(assistant);
 

@@ -16,6 +16,13 @@ import { SelectComponent } from './select.component';
   template: `
     <div class="ms-grid">
       <div class="ms-row">
+        <span class="label-mono ms-lbl">provider</span>
+        <mg-select variant="field" ariaLabel="Provider" style="flex:0 0 auto;width:220px" [options]="providerOptions" [(ngModel)]="provider" (ngModelChange)="save('provider')" />
+      </div>
+      @if (provider === 'abliterator') {
+        <p class="muted" style="font-size:11px;margin:-4px 0 0 96px">abliterated gateway — models: <span class="mono">kimi-k3.1-pro-abliterated</span> · <span class="mono">deepseek-v4.1-flash-abliterated</span> (needs an <span class="mono">sk-abl-</span> key in Settings)</p>
+      }
+      <div class="ms-row">
         <span class="label-mono ms-lbl">model</span>
         <div class="row grow" style="min-width:0">
           <input class="input grow" [(ngModel)]="model" placeholder="model id — e.g. openai/gpt-4o-mini" />
@@ -61,6 +68,10 @@ export class ModelSettingsComponent {
     { value: 'default', label: 'Default (model decides)' }, { value: 'off', label: 'Off — fastest' },
     { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' },
   ];
+  readonly providerOptions = [
+    { value: '', label: 'Default (active key)' }, { value: 'openrouter', label: 'OpenRouter' },
+    { value: 'abliterator', label: 'abliterator (Kimi / DeepSeek)' },
+  ];
   readonly role = input.required<'organizer' | 'attacker'>();
   readonly changed = output<void>();
   private api = inject(ApiService);
@@ -68,7 +79,7 @@ export class ModelSettingsComponent {
 
   readonly results = signal<ModelInfo[]>([]);
   readonly searching = signal(false);
-  model = ''; reasoning = 'default'; temperature = 0.7; query = '';
+  model = ''; reasoning = 'default'; temperature = 0.7; provider = ''; query = '';
   private timer: any;
 
   constructor() { void this.load(); }
@@ -78,6 +89,7 @@ export class ModelSettingsComponent {
       const r = (await this.api.settings())[this.role()];
       this.model = r.model; this.reasoning = r.reasoning || 'default';
       this.temperature = typeof r.temperature === 'number' ? r.temperature : 0.7;
+      this.provider = r.provider || '';
     } catch { /* backend down */ }
   }
 
@@ -92,10 +104,11 @@ export class ModelSettingsComponent {
   }
   pick(m: ModelInfo) { this.model = m.id; this.results.set([]); this.query = ''; void this.save('model'); }
 
-  async save(which: 'model' | 'reasoning' | 'temperature') {
+  async save(which: 'model' | 'reasoning' | 'temperature' | 'provider') {
     const role = this.role();
     const value = which === 'model' ? this.model.trim()
       : which === 'reasoning' ? this.reasoning
+      : which === 'provider' ? this.provider
       : String(this.temperature);
     try { await this.api.setSetting(`${role}.${which}`, value); this.toast.ok(`${role} ${which} saved`); this.changed.emit(); }
     catch { this.toast.err('save failed'); }

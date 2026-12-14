@@ -594,6 +594,7 @@ public static class ApiEndpoints
                 model = all.GetValueOrDefault($"{role}.model", ""),
                 reasoning = all.TryGetValue($"{role}.reasoning", out var rr) && !string.IsNullOrWhiteSpace(rr) ? rr : Services.RoleSettings.Default,
                 temperature = Services.RoleSettings.ParseTemperature(all.GetValueOrDefault($"{role}.temperature", "")),
+                provider = all.GetValueOrDefault($"{role}.provider", ""),
             };
             return Results.Ok(new
             {
@@ -607,12 +608,15 @@ public static class ApiEndpoints
 
         // ---- OpenRouter keys (DPAPI-encrypted, multiple, pick active) ----
         app.MapGet("/api/keys", async (MrGooseDb db) =>
-            (await db.OpenRouterKeys.ToListAsync()).OrderBy(k => k.Id).Select(k => new { k.Id, k.Name, k.Active, last4 = Services.KeyStore.Last4(k.Secret) }).ToList());
+            (await db.OpenRouterKeys.ToListAsync()).OrderBy(k => k.Id).Select(k => new { k.Id, k.Name, k.Active, last4 = Services.KeyStore.Last4(k.Secret),
+                baseUrl = Services.KeyStore.EffectiveBase(k), provider = Services.KeyStore.EffectiveBase(k).Contains("abliterator") ? "abliterator" : "openrouter" }).ToList());
         app.MapPost("/api/keys", async (KeyDto dto, MrGooseDb db) =>
         {
             if (string.IsNullOrWhiteSpace(dto.Value)) return Results.BadRequest("empty key");
             var first = !await db.OpenRouterKeys.AnyAsync();
-            var k = new OpenRouterKey { Name = string.IsNullOrWhiteSpace(dto.Name) ? "key" : dto.Name.Trim(), Secret = Services.KeyStore.Protect(dto.Value.Trim()), Active = first };
+            var plain = dto.Value.Trim();
+            // A-lite: infer the provider gateway from the key prefix (sk-abl- → abliterator), else OpenRouter.
+            var k = new OpenRouterKey { Name = string.IsNullOrWhiteSpace(dto.Name) ? "key" : dto.Name.Trim(), Secret = Services.KeyStore.Protect(plain), Active = first, BaseUrl = Services.KeyStore.InferBaseUrl(plain) };
             db.OpenRouterKeys.Add(k); await db.SaveChangesAsync();
             return Results.Ok(new { k.Id });
         });

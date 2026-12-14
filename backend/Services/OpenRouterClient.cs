@@ -12,12 +12,17 @@ public record ChatMsg(string Role, string Content);
 /// never from here.</summary>
 public class OpenRouterClient(IHttpClientFactory factory)
 {
+    public const string DefaultBase = "https://openrouter.ai/api/v1";
+    private static string Base(string? baseUrl) => string.IsNullOrWhiteSpace(baseUrl) ? DefaultBase : baseUrl.TrimEnd('/');
+    private static string Endpoint(string? baseUrl) => Base(baseUrl) + "/chat/completions";
+    private static bool IsAbliterator(string? baseUrl) => Base(baseUrl).Contains("abliterator.ai", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>One non-streaming completion round with tool support. `messages` is the running
     /// conversation (system + user/assistant/tool). Returns the assistant message node (detached),
     /// which carries `content` and/or `tool_calls` — append it back before adding tool results.</summary>
     public async Task<JsonNode> CompleteAsync(
         string apiKey, string model, IEnumerable<JsonNode> messages, JsonArray? tools, CancellationToken ct = default,
-        string? reasoning = null, double temperature = 0.7)
+        string? reasoning = null, double temperature = 0.7, string? baseUrl = null, int maxTokens = 0)
     {
         var http = factory.CreateClient();
         http.Timeout = TimeSpan.FromMinutes(5);
@@ -26,10 +31,11 @@ public class OpenRouterClient(IHttpClientFactory factory)
         foreach (var m in messages) reqMessages.Add(m.DeepClone());
 
         var body = new JsonObject { ["model"] = model, ["messages"] = reqMessages, ["temperature"] = temperature };
-        ApplyReasoning(body, reasoning);
+        ApplyReasoning(body, reasoning, baseUrl);
+        ApplyMaxTokens(body, maxTokens, baseUrl);
         if (tools is { Count: > 0 }) { body["tools"] = tools.DeepClone(); body["tool_choice"] = "auto"; }
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://openrouter.ai/api/v1/chat/completions");
+        using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint(baseUrl));
         req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {Ascii(apiKey)}");
         req.Headers.TryAddWithoutValidation("X-Title", "Mr Goose");
         req.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -44,16 +50,24 @@ public class OpenRouterClient(IHttpClientFactory factory)
     }
 
     /// <summary>Applies the operator's reasoning choice: "" / "default" → omit (model default);
-    /// "off" / "none" → reasoning disabled; "low"/"medium"/"high" (etc.) → that effort.</summary>
-    private static void ApplyReasoning(JsonObject body, string? reasoning)
+    /// "off" / "none" → reasoning disabled; "low"/"medium"/"high" (etc.) → that effort. Provider-aware:
+    /// abliterator.ai takes a top-level reasoning_effort string; OpenRouter takes reasoning:{effort}.</summary>
+    private static void ApplyReasoning(JsonObject body, string? reasoning, string? baseUrl = null)
     {
         var r = (reasoning ?? "").Trim().ToLowerInvariant();
-        switch (r)
-        {
-            case "" or "default": break;                                            // omit → provider/model default
-            case "off" or "none": body["reasoning"] = new JsonObject { ["enabled"] = false }; break;
-            default: body["reasoning"] = new JsonObject { ["effort"] = r }; break;
-        }
+        if (r is "" or "default") return;                                           // omit → provider/model default
+        if (IsAbliterator(baseUrl)) { body["reasoning_effort"] = r is "off" or "none" ? "none" : r; return; }
+        if (r is "off" or "none") body["reasoning"] = new JsonObject { ["enabled"] = false };
+        else body["reasoning"] = new JsonObject { ["effort"] = r };
+    }
+
+    /// <summary>abliterator.ai strongly recommends always sending max_tokens — without it the gateway reserves
+    /// the model's full output limit for billing and reasoning can eat the whole budget (empty content). We
+    /// default a safe cap there; OpenRouter keeps its behavior (omit unless the caller sets one).</summary>
+    private static void ApplyMaxTokens(JsonObject body, int maxTokens, string? baseUrl)
+    {
+        var m = maxTokens > 0 ? maxTokens : (IsAbliterator(baseUrl) ? 16384 : 0);
+        if (m > 0) body["max_tokens"] = m;
     }
 
     /// <summary>Streaming completion with tool support + reasoning. Streams content tokens to
@@ -62,7 +76,7 @@ public class OpenRouterClient(IHttpClientFactory factory)
     public async Task<JsonNode> StreamCompleteAsync(
         string apiKey, string model, IEnumerable<JsonNode> messages, JsonArray? tools,
         Func<string, Task> onContent, Func<string, Task>? onReasoning, CancellationToken ct = default,
-        string? reasoning = null, double temperature = 0.7)
+        string? reasoning = null, double temperature = 0.7, string? baseUrl = null, int maxTokens = 0)
     {
         var http = factory.CreateClient();
         http.Timeout = TimeSpan.FromMinutes(5);
@@ -71,10 +85,11 @@ public class OpenRouterClient(IHttpClientFactory factory)
         foreach (var m in messages) reqMessages.Add(m.DeepClone());
 
         var body = new JsonObject { ["model"] = model, ["messages"] = reqMessages, ["temperature"] = temperature, ["stream"] = true };
-        ApplyReasoning(body, reasoning);
+        ApplyReasoning(body, reasoning, baseUrl);
+        ApplyMaxTokens(body, maxTokens, baseUrl);
         if (tools is { Count: > 0 }) { body["tools"] = tools.DeepClone(); body["tool_choice"] = "auto"; }
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://openrouter.ai/api/v1/chat/completions");
+        using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint(baseUrl));
         req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {Ascii(apiKey)}");
         req.Headers.TryAddWithoutValidation("X-Title", "Mr Goose");
         req.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -141,7 +156,7 @@ public class OpenRouterClient(IHttpClientFactory factory)
 
     public async IAsyncEnumerable<string> StreamAsync(
         string apiKey, string model, IEnumerable<ChatMsg> messages,
-        [EnumeratorCancellation] CancellationToken ct = default)
+        [EnumeratorCancellation] CancellationToken ct = default, string? baseUrl = null)
     {
         var http = factory.CreateClient();
         http.Timeout = TimeSpan.FromMinutes(5);
@@ -153,7 +168,7 @@ public class OpenRouterClient(IHttpClientFactory factory)
             messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
         };
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://openrouter.ai/api/v1/chat/completions");
+        using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint(baseUrl));
         req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {Ascii(apiKey)}");
         req.Headers.TryAddWithoutValidation("X-Title", "Mr Goose");
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");

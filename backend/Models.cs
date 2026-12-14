@@ -295,6 +295,7 @@ public class OpenRouterKey
     public string Name { get; set; } = "";
     public string Secret { get; set; } = "";       // DPAPI-protected (prefixed), never returned raw
     public bool Active { get; set; }
+    public string BaseUrl { get; set; } = "";       // provider gateway, "" → OpenRouter default (inferred from the key prefix on save)
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

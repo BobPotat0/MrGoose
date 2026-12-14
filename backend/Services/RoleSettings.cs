@@ -11,7 +11,7 @@ namespace MrGoose.Backend.Services;
 public static class RoleSettings
 {
     public const string Default = "default";   // reasoning: omit the param, let the model decide
-    public record Config(string Model, string Reasoning, double Temperature);
+    public record Config(string Model, string Reasoning, double Temperature, string Provider);
 
     public static async Task<Config> ResolveAsync(MrGooseDb db, string role)
     {
@@ -31,7 +31,8 @@ public static class RoleSettings
         if (string.IsNullOrWhiteSpace(reasoning)) reasoning = Default;
 
         var temperature = ParseTemperature(Get($"{role}.temperature"));
-        return new Config(model, reasoning, temperature);
+        var provider = Get($"{role}.provider");   // "" → use the active key as-is; "openrouter"/"abliterator" pick that gateway
+        return new Config(model, reasoning, temperature, provider);
     }
 
     public static double ParseTemperature(string? raw) =>
