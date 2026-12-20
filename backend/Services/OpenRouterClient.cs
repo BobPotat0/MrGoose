@@ -15,7 +15,7 @@ public class OpenRouterClient(IHttpClientFactory factory)
     public const string DefaultBase = "https://openrouter.ai/api/v1";
     private static string Base(string? baseUrl) => string.IsNullOrWhiteSpace(baseUrl) ? DefaultBase : baseUrl.TrimEnd('/');
     private static string Endpoint(string? baseUrl) => Base(baseUrl) + "/chat/completions";
-    private static bool IsAbliterator(string? baseUrl) => Base(baseUrl).Contains("abliterator.ai", StringComparison.OrdinalIgnoreCase);
+    private static bool IsCustom(string? baseUrl) => !Base(baseUrl).Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>One non-streaming completion round with tool support. `messages` is the running
     /// conversation (system + user/assistant/tool). Returns the assistant message node (detached),
@@ -33,6 +33,7 @@ public class OpenRouterClient(IHttpClientFactory factory)
         var body = new JsonObject { ["model"] = model, ["messages"] = reqMessages, ["temperature"] = temperature };
         ApplyReasoning(body, reasoning, baseUrl);
         ApplyMaxTokens(body, maxTokens, baseUrl);
+        ApplyCaching(body, model, baseUrl);
         if (tools is { Count: > 0 }) { body["tools"] = tools.DeepClone(); body["tool_choice"] = "auto"; }
 
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint(baseUrl));
@@ -51,23 +52,51 @@ public class OpenRouterClient(IHttpClientFactory factory)
 
     /// <summary>Applies the operator's reasoning choice: "" / "default" → omit (model default);
     /// "off" / "none" → reasoning disabled; "low"/"medium"/"high" (etc.) → that effort. Provider-aware:
-    /// abliterator.ai takes a top-level reasoning_effort string; OpenRouter takes reasoning:{effort}.</summary>
+    /// a CUSTOM OpenAI-compatible gateway takes a top-level reasoning_effort string (OpenAI o-series convention);
+    /// OpenRouter takes reasoning:{effort}.</summary>
     private static void ApplyReasoning(JsonObject body, string? reasoning, string? baseUrl = null)
     {
         var r = (reasoning ?? "").Trim().ToLowerInvariant();
         if (r is "" or "default") return;                                           // omit → provider/model default
-        if (IsAbliterator(baseUrl)) { body["reasoning_effort"] = r is "off" or "none" ? "none" : r; return; }
+        if (IsCustom(baseUrl)) { body["reasoning_effort"] = r is "off" or "none" ? "none" : r; return; }
         if (r is "off" or "none") body["reasoning"] = new JsonObject { ["enabled"] = false };
         else body["reasoning"] = new JsonObject { ["effort"] = r };
     }
 
-    /// <summary>abliterator.ai strongly recommends always sending max_tokens — without it the gateway reserves
-    /// the model's full output limit for billing and reasoning can eat the whole budget (empty content). We
-    /// default a safe cap there; OpenRouter keeps its behavior (omit unless the caller sets one).</summary>
+    /// <summary>Most custom OpenAI-compatible gateways want max_tokens sent — without it some reserve the full
+    /// output limit for billing and reasoning can eat the whole budget (empty content). We default a safe cap on
+    /// a custom gateway; OpenRouter keeps its behavior (omit unless the caller sets one).</summary>
     private static void ApplyMaxTokens(JsonObject body, int maxTokens, string? baseUrl)
     {
-        var m = maxTokens > 0 ? maxTokens : (IsAbliterator(baseUrl) ? 16384 : 0);
+        var m = maxTokens > 0 ? maxTokens : (IsCustom(baseUrl) ? 16384 : 0);
         if (m > 0) body["max_tokens"] = m;
+    }
+
+    /// <summary>Only Claude/Anthropic models via OpenRouter take the ephemeral cache_control markup. OpenAI caches
+    /// automatically (no markup); other providers would ignore or reject it, so we keep it off for them and for
+    /// custom gateways.</summary>
+    private static bool SupportsAnthropicCaching(string model, string? baseUrl) =>
+        !IsCustom(baseUrl) && (model.Contains("claude", StringComparison.OrdinalIgnoreCase) || model.Contains("anthropic", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Prompt caching: mark the large, stable SYSTEM message as an Anthropic cache breakpoint, so repeated
+    /// tool-loop rounds and crafts reuse it instead of re-reading the whole prefix (big latency + token win). No-op
+    /// unless the model is Claude/Anthropic on OpenRouter.</summary>
+    private static void ApplyCaching(JsonObject body, string model, string? baseUrl)
+    {
+        if (!SupportsAnthropicCaching(model, baseUrl) || body["messages"] is not JsonArray msgs || msgs.Count == 0) return;
+        // Convert a string-content message into a single cache-controlled text block.
+        static bool Mark(JsonObject mo)
+        {
+            if (mo["content"] is JsonValue cv && cv.TryGetValue<string>(out var text) && text.Length > 0)
+            { mo["content"] = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text, ["cache_control"] = new JsonObject { ["type"] = "ephemeral" } } }; return true; }
+            return false;
+        }
+        // Breakpoint 1 — the SYSTEM prefix. By Anthropic's tools → system → messages cache ordering this also caches
+        // the (large, stable) TOOLS block. Breakpoint 2 — the LAST string-content message: incremental caching, so
+        // each tool-loop round reuses the previous round's whole prefix from cache instead of reprocessing it.
+        foreach (var m in msgs) if (m is JsonObject mo && mo["role"]?.GetValue<string>() == "system") { Mark(mo); break; }
+        for (var i = msgs.Count - 1; i >= 0; i--)
+            if (msgs[i] is JsonObject mo && mo["role"]?.GetValue<string>() != "system" && Mark(mo)) break;
     }
 
     /// <summary>Streaming completion with tool support + reasoning. Streams content tokens to
@@ -87,6 +116,7 @@ public class OpenRouterClient(IHttpClientFactory factory)
         var body = new JsonObject { ["model"] = model, ["messages"] = reqMessages, ["temperature"] = temperature, ["stream"] = true };
         ApplyReasoning(body, reasoning, baseUrl);
         ApplyMaxTokens(body, maxTokens, baseUrl);
+        ApplyCaching(body, model, baseUrl);
         if (tools is { Count: > 0 }) { body["tools"] = tools.DeepClone(); body["tool_choice"] = "auto"; }
 
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint(baseUrl));

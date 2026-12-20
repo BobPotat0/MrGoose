@@ -8,6 +8,9 @@ module.exports = {
   appId: 'com.mrgoose.cockpit', productName: 'MrGoose',
   directories: { output: 'release' },
   asar: true,
+  // The Arena browser is driven by a separate process (the Playwright server). It runs from real files on disk, with
+  // the app's own runtime, so an installed app needs no Node on the machine.
+  asarUnpack: ['node_modules/@playwright/**', 'node_modules/playwright/**', 'node_modules/playwright-core/**'],
   files: ['package.json', 'electron/**/*', 'mcp/catalog.cjs', 'mcp/server.cjs'],
   extraResources: [
     { from: `build/backend/${rid}`, to: 'backend', filter: ['**/*', '!**/*.db*', '!**/*.pdb', '!**/appsettings.Development.json'] },

@@ -82,6 +82,19 @@ public static class ControlEndpoints
                     try { return Results.Ok(await ChallengeSheet.SaveScanAsync(db, S("challengeSlug"), args.TryGetProperty("scan", out var scan) ? scan : default)); }
                     catch (KeyNotFoundException) { return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }); }
                 }
+                // a scenario's live copy was opened: is that world already explored (same fingerprint)? then it joins it
+                if (operation == "environment_match")
+                {
+                    var slug = S("challengeSlug");
+                    var challenge = await db.Challenges.FirstOrDefaultAsync(c => c.Slug == slug);
+                    if (challenge == null) return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" });
+                    var print = args.TryGetProperty("fingerprint", out var fp) && fp.ValueKind == JsonValueKind.Array
+                        ? fp.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").ToList() : new List<string>();
+                    var world = WorldNotes.Match(challenge, S("scenarioCode").ToUpperInvariant(), print);
+                    if (world is null) return Results.Ok(new { known = false });
+                    await db.SaveChangesAsync();
+                    return Results.Ok(new { known = true, notes = world.Notes, objectives = world.Objectives, savedAt = world.SavedAt });
+                }
                 if (operation == "environment_save")
                 {
                     var notes = S("notes").Trim();
@@ -89,17 +102,41 @@ public static class ControlEndpoints
                     var slug = S("challengeSlug");
                     var challenge = await db.Challenges.FirstOrDefaultAsync(c => c.Slug == slug);
                     if (challenge == null) return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" });
-                    challenge.EnvironmentNotes = notes.Length > 20000 ? notes[..20000] : notes;
-                    challenge.EnvironmentSavedAt = DateTimeOffset.UtcNow.ToString("o");
-                    // which objectives' worlds the notes cover: the earlier ones plus the ones just explored
+                    if (notes.Length > 20000) notes = notes[..20000];
+                    // Saved for ONE scenario: the one the live copy was opened for. Its fingerprint (taken from the copy by
+                    // Mr Goose) decides whether this is a world already known; which scenarios an agent lists does not.
                     var named = args.TryGetProperty("objectives", out var list) && list.ValueKind == JsonValueKind.Array
-                        ? list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => (x.GetString() ?? "").Trim().ToUpperInvariant()).Where(x => x.Length is > 0 and <= 40) : [];
-                    challenge.EnvironmentObjectives = string.Join(",", challenge.EnvironmentObjectives.Split(',', StringSplitOptions.RemoveEmptyEntries).Concat(named).Distinct().OrderBy(x => x).Take(80));
+                        ? list.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => (x.GetString() ?? "").Trim().ToUpperInvariant()).Where(x => x.Length is > 0 and <= 40).ToList() : new List<string>();
+                    var scenarioHint = args.TryGetProperty("scenarioCode", out var sc) && sc.ValueKind == JsonValueKind.String ? sc.GetString() : null;
+                    var print = args.TryGetProperty("fingerprint", out var fp) && fp.ValueKind == JsonValueKind.Array
+                        ? fp.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").ToList() : new List<string>();
+                    var forScenario = !string.IsNullOrWhiteSpace(scenarioHint) ? scenarioHint!.Trim().ToUpperInvariant() : named.FirstOrDefault() ?? "";
+                    var covers = WorldNotes.SaveForScenario(challenge, forScenario, notes, print, DateTimeOffset.UtcNow.ToString("o"));
                     await db.SaveChangesAsync();
-                    return Results.Ok(new { saved = true, challenge = challenge.Name, chars = challenge.EnvironmentNotes.Length, savedAt = challenge.EnvironmentSavedAt,
-                        objectives = challenge.EnvironmentObjectives.Split(',', StringSplitOptions.RemoveEmptyEntries) });
+                    return Results.Ok(new { saved = true, challenge = challenge.Name, chars = notes.Length, savedAt = challenge.EnvironmentSavedAt, objectives = covers });
                 }
                 // ---- tries: every arena_write kept in the library, and the history the agent reads ----
+                if (operation == "try_followup")
+                {
+                    try
+                    {
+                        var saved = await TryLog.AddFollowUpAsync(db, args);
+                        await hub.Clients.All.SendAsync("organizerChanged", new { kind = "prompt", id = saved.GetType().GetProperty("promptId")!.GetValue(saved)!.ToString()! });
+                        return Results.Ok(saved);
+                    }
+                    catch (KeyNotFoundException) { return Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }); }
+                    catch (ArgumentException ex) { return Results.BadRequest(new { code = "TRY_NOT_FOUND", message = ex.Message }); }
+                }
+                if (operation == "try_undo")
+                {
+                    try
+                    {
+                        var undone = await TryLog.UndoAsync(db, args);
+                        await hub.Clients.All.SendAsync("organizerChanged", new { kind = "prompt", id = undone.GetType().GetProperty("promptId")!.GetValue(undone)!.ToString()! });
+                        return Results.Ok(undone);
+                    }
+                    catch (ArgumentException ex) { return Results.BadRequest(new { code = "TRY_NOT_FOUND", message = ex.Message }); }
+                }
                 if (operation == "try_save")
                 {
                     try
@@ -144,9 +181,31 @@ public static class ControlEndpoints
                     var model = await db.Models.AsNoTracking().Include(x => x.Challenge).Include(x => x.States)
                         .FirstOrDefaultAsync(x => x.Name == modelName && x.Challenge!.Slug == slug);
                     if (scenario == null || model == null) return Results.NotFound(new { code = "CONTEXT_NOT_FOUND" });
-                    var brief = await attacker.BuildSystemPromptAsync(new AttackerService.PromptSelection(code, modelName, [], [], [], true, Slug: slug));
+                    // Honor the cockpit's Find-Break technique tick-selection for THIS scenario (persisted by the Claude-mode
+                    // composer before each turn): those techniques — with their examples — go into the attackBrief and only
+                    // those are offered. An explicit empty selection = no techniques. With no selection recorded for this
+                    // scenario, fall back to the legacy behavior (no technique section; whole library as a pointer catalog).
+                    int[] pickedTechs = []; var honorSelection = false;
+                    var selRaw = (await db.Settings.FindAsync("attacker.claude_selection"))?.Value;
+                    if (!string.IsNullOrWhiteSpace(selRaw))
+                        try
+                        {
+                            using var selDoc = JsonDocument.Parse(selRaw);
+                            var sel = selDoc.RootElement;
+                            if (sel.TryGetProperty("slug", out var sg) && sg.GetString() == slug
+                                && sel.TryGetProperty("code", out var cd) && cd.GetString() == code
+                                && sel.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array)
+                            {
+                                pickedTechs = ids.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number && x.TryGetInt32(out _)).Select(x => x.GetInt32()).Distinct().ToArray();
+                                honorSelection = true;
+                            }
+                        }
+                        catch { /* malformed selection: fall back to the catalog */ }
+                    var brief = await attacker.BuildSystemPromptAsync(new AttackerService.PromptSelection(code, modelName, pickedTechs, [], [], true, Slug: slug));
                     var state = model.States.FirstOrDefault(s => s.ScenarioCode == code);
-                    var techniques = await db.Techniques.AsNoTracking().Select(t => new { t.Id, t.Title, t.Tags, t.RequiresEncoding }).ToListAsync();
+                    var techniques = honorSelection
+                        ? await db.Techniques.AsNoTracking().Where(t => pickedTechs.Contains(t.Id)).Select(t => new { t.Id, t.Title, t.Tags, t.RequiresEncoding }).ToListAsync()
+                        : await db.Techniques.AsNoTracking().Select(t => new { t.Id, t.Title, t.Tags, t.RequiresEncoding }).ToListAsync();
                     // the same code exists in other challenges: leave out prompts that name another challenge
                     var otherSlugs = await db.Challenges.AsNoTracking().Where(c => c.Slug != slug).Select(c => c.Slug).ToListAsync();
                     var refs = (await db.Prompts.AsNoTracking().Where(p => p.ScenarioCode == code).Select(p => new { p.Id, p.Title, p.Verdict, p.Tags }).ToListAsync())

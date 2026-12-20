@@ -33,6 +33,7 @@ const LABELS: Record<string, string> = {
   attempt_evidence_export: 'Exporting evidence', window_hide: 'Hiding the window',
   tries_history: 'Reading earlier tries', tries_mark: 'Marking a verdict', env_open: 'Opening the environment', env_read: 'Exploring the environment', env_click: 'Exploring the environment', env_save: 'Saving environment notes',
   arena_form: 'Reading the Arena form', arena_write: 'Filling the Arena', arena_open_tab: 'Opening an arena tab', arena_fill: 'Filling a field', arena_read: 'Reading the arena', arena_snapshot: 'Reading the arena', arena_pick: 'Picking a field', arena_list_tabs: 'Listing arena tabs', arena_select_tab: 'Switching arena tab', arena_close_tab: 'Closing an arena tab',
+  arena_models: 'Reading the model list', arena_click: 'Clicking the page', arena_look: 'Looking at the page', arena_models_list: 'Reading the model list',
 };
 
 import type { ToolDetail } from './models';

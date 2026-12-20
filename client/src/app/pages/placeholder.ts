@@ -23,8 +23,8 @@ import { Component, Input } from '@angular/core';
   styles: [`
     .page { padding: 28px 30px; max-width: 920px; }
     .page-head { margin-bottom: 22px; }
-    .page-head h1 { font-size: 26px; margin-top: 6px; }
-    .page-sub { color: var(--text-dim); margin-top: 8px; font-size: 14px; line-height: 1.5; max-width: 60ch; }
+    .page-head h1 { font-size: var(--fs-h1); margin-top: 6px; }
+    .page-sub { color: var(--text-dim); margin-top: 8px; font-size: var(--fs-lg); line-height: 1.5; max-width: 60ch; }
     .phase-card {
       display: flex; align-items: center; gap: 14px;
       background: var(--surface); border: 1px solid var(--border);
@@ -32,11 +32,11 @@ import { Component, Input } from '@angular/core';
       border-radius: var(--radius-lg); padding: 16px 18px;
     }
     .phase-badge {
-      flex: none; font-size: 12px; font-weight: 700; letter-spacing: 0.06em;
+      flex: none; font-size: var(--fs-sm); font-weight: 700; letter-spacing: 0.06em;
       color: #0a0a0b; background: var(--lime);
       padding: 4px 9px; border-radius: 5px;
     }
-    .phase-note { color: var(--text-dim); font-size: 13.5px; }
+    .phase-note { color: var(--text-dim); font-size: var(--fs-md2); }
   `],
 })
 export class PlaceholderPage {

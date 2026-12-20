@@ -28,7 +28,7 @@
     @if (update(); as u) {
       @if (u.state === 'available' || u.state === 'downloading' || u.state === 'ready') {
         <!-- a new release on GitHub: one quiet button, only while there is something to do -->
-        <button class="update-btn" type="button" (click)="updateAction()" [disabled]="u.state === 'downloading'" [title]="u.state === 'ready' ? 'Restart Mr Goose to finish the update' : 'Download the new version'">
+        <button class="update-btn" type="button" (click)="updateAction()" [disabled]="u.state === 'downloading'" [title]="u.state === 'ready' ? 'The update is downloaded: restart to finish' : 'Download the new version'">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12M6 10l6 6 6-6M5 20h14"/></svg>
           {{ u.state === 'ready' ? 'Restart to update' : u.state === 'downloading' ? 'Downloading ' + (u.percent ?? 0) + '%' : 'Update ' + u.version }}
         </button>
@@ -40,6 +40,21 @@
         <span>Arena</span>
       </button>
     }
+    <!-- Libraries moved out of the Advanced subnav to a top-right menu, always reachable -->
+    <div style="position: relative">
+      <button class="icon-btn" type="button" [class.active]="libOpen()" (click)="libOpen.set(!libOpen())" aria-haspopup="true" [attr.aria-expanded]="libOpen()" title="Libraries">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h6v16H5zM13 6h6v14h-6z"/></svg>
+        <span>Libraries</span>
+      </button>
+      @if (libOpen()) {
+        <div (click)="libOpen.set(false)" style="position: fixed; inset: 0; z-index: 40"></div>
+        <div role="menu" style="position: absolute; right: 0; top: calc(100% + 6px); z-index: 41; min-width: 160px; display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 10px; background: rgba(20,21,24,.98); backdrop-filter: blur(6px); box-shadow: 0 10px 28px rgba(0,0,0,.45), inset 0 0 0 1px var(--border)">
+          @for (item of libraryNav; track item.path) {
+            <a class="subnav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page" (click)="libOpen.set(false)" style="padding: 7px 10px; border-radius: 7px">{{ item.label }}</a>
+          }
+        </div>
+      }
+    </div>
     <span class="status" [class.ok]="connected()" [class.down]="backend.health() === 'down'"
       [title]="'Backend ' + backend.health() + ' v' + backend.backendVersion() + ' · hub ' + backend.hub() + ' · last event: ' + backend.lastEvent()">
       <i></i>{{ connected() ? 'Connected' : backend.health() === 'down' ? 'Backend offline' : 'Connecting' }}
@@ -54,11 +69,6 @@
       @for (item of analyzeNav; track item.path) {
         <a class="subnav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">{{ item.label }}</a>
       }
-      <span class="subnav-sep" aria-hidden="true"></span>
-      <span class="subnav-label">Libraries</span>
-      @for (item of libraryNav; track item.path) {
-        <a class="subnav-item" [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">{{ item.label }}</a>
-      }
     </nav>
   }
 
@@ -71,6 +81,29 @@
   </main>
 
   @if (onboarding.open()) { <mg-welcome /> }
+
+  @if (updatePop(); as u) {
+    <!-- a new version on GitHub: asked once at start, never installed without the operator's click -->
+    <div class="update-veil" (click)="hideUpdate()"></div>
+    <div class="update-pop" role="dialog" aria-modal="true" [attr.aria-label]="u.state === 'available' ? 'Update available' : u.state === 'downloading' ? 'Downloading update' : 'Restart to update'" (keydown.escape)="hideUpdate()">
+      <div class="up-head">
+        <div class="up-mark"><svg viewBox="0 0 24 24" aria-hidden="true">@if (u.state === 'ready') { <path d="M5 12l5 5 9-10"/> } @else { <path d="M12 4v12M6 10l6 6 6-6M5 20h14"/> }</svg></div>
+        <div>
+          <div class="up-title">{{ u.state === 'available' ? 'Mr Goose ' + u.version + ' is ready' : u.state === 'downloading' ? 'Downloading ' + u.version : u.version + ' is downloaded' }}</div>
+          <div class="up-sub">{{ u.state === 'available' ? (u.from ? 'You have ' + u.from : 'A new version') : u.state === 'downloading' ? (u.percent ?? 0) + '%' : 'Restart to finish' }}</div>
+        </div>
+      </div>
+      @if (u.state === 'downloading') { <div class="up-bar" role="progressbar" [attr.aria-valuenow]="u.percent ?? 0" aria-valuemin="0" aria-valuemax="100"><i [style.width.%]="u.percent ?? 0"></i></div><div class="up-note">You can keep working. Nothing restarts by itself.</div> }
+      @if (u.state === 'ready') { <div class="up-note">Chats that are answering stop when the app restarts.</div> }
+      <div class="up-btns">
+        <button class="up-btn later" type="button" (click)="hideUpdate()">{{ u.state === 'downloading' ? 'Hide' : 'Later' }}</button>
+        @if (u.state === 'available') { <button class="up-btn go" type="button" (click)="updateAction()">Update now</button> }
+        @if (u.state === 'ready') { <button class="up-btn go" type="button" (click)="restartForUpdate()">Restart now</button> }
+      </div>
+    </div>
+  }
+
+  <mg-confirm-host />
 
   <div class="toast-wrap">
     @for (t of toast.toasts(); track t.id) {

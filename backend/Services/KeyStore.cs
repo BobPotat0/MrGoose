@@ -86,32 +86,30 @@ public static class KeyStore
         Clean(plainSecret).StartsWith("sk-abl-", StringComparison.Ordinal) ? AbliteratorBase : OpenRouterBase;
 
     /// <summary>A stored key's effective gateway ("" → OpenRouter default).</summary>
-    public static string EffectiveBase(OpenRouterKey k) => string.IsNullOrWhiteSpace(k.BaseUrl) ? OpenRouterBase : k.BaseUrl.Trim();
+    public static string EffectiveBase(OpenRouterKey k) => string.IsNullOrWhiteSpace(k.BaseUrl) ? OpenRouterBase : k.BaseUrl.Trim().TrimEnd('/');
 
-    /// <summary>Map a role "provider" setting to a target gateway. "" → none (use the active key as-is);
-    /// a URL → used as-is; "abliterator"/"openrouter" → that gateway.</summary>
-    public static string ProviderBase(string? provider)
-    {
-        var p = (provider ?? "").Trim();
-        if (p.Length == 0) return "";
-        if (p.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return p.TrimEnd('/');
-        return p.Equals("abliterator", StringComparison.OrdinalIgnoreCase) ? AbliteratorBase : OpenRouterBase;
-    }
+    /// <summary>True when a base URL is a CUSTOM (non-OpenRouter) OpenAI-compatible gateway — any API the operator entered.</summary>
+    public static bool IsCustomBase(string? baseUrl) => !string.IsNullOrWhiteSpace(baseUrl)
+        && !baseUrl.Trim().TrimEnd('/').Equals(OpenRouterBase, StringComparison.OrdinalIgnoreCase);
 
     public record ResolvedKey(string Key, string BaseUrl);
 
-    /// <summary>Resolve the API key + gateway a role should use. Empty provider → the active key as today.
-    /// A provider → prefer a stored key on that gateway (active first), else fall back to the active key.</summary>
+    /// <summary>Resolve the API key + gateway a role should use. provider: "" → the active key as-is;
+    /// "openrouter" → a key on the OpenRouter gateway; "custom" → a key on a custom gateway; a URL → a key on that URL.
+    /// Falls back to the active key, then the legacy Settings key.</summary>
     public static async Task<ResolvedKey> ResolveAsync(MrGooseDb db, string? provider = null)
     {
-        var want = ProviderBase(provider);
+        var p = (provider ?? "").Trim();
         var keys = await db.OpenRouterKeys.OrderByDescending(x => x.Active).ThenBy(x => x.Id).ToListAsync();
         OpenRouterKey? pick = null;
-        if (want.Length > 0) pick = keys.FirstOrDefault(k => EffectiveBase(k).Equals(want, StringComparison.OrdinalIgnoreCase));
+        if (p.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        { var want = p.TrimEnd('/'); pick = keys.FirstOrDefault(k => EffectiveBase(k).Equals(want, StringComparison.OrdinalIgnoreCase)); }
+        else if (p.Equals("custom", StringComparison.OrdinalIgnoreCase) || p.Equals("abliterator", StringComparison.OrdinalIgnoreCase)) pick = keys.FirstOrDefault(k => IsCustomBase(k.BaseUrl));
+        else if (p.Equals("openrouter", StringComparison.OrdinalIgnoreCase)) pick = keys.FirstOrDefault(k => !IsCustomBase(k.BaseUrl));
         pick ??= keys.FirstOrDefault(x => x.Active) ?? keys.FirstOrDefault();
         if (pick is not null) { var v = Unprotect(pick.Secret); if (!string.IsNullOrWhiteSpace(v)) return new ResolvedKey(v, EffectiveBase(pick)); }
         var legacy = (await db.Settings.FindAsync("openrouter.key"))?.Value ?? "";
-        return new ResolvedKey(legacy, want.Length > 0 ? want : OpenRouterBase);
+        return new ResolvedKey(legacy, OpenRouterBase);
     }
 
     public static string Last4(string stored)

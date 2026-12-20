@@ -183,7 +183,7 @@
     </div>
   }
   @if (loading()) {
-    <div class="empty" role="status">Loading techniques…</div>
+    <mg-loading label="Loading techniques…" />
   } @else {
     <div class="library-workspace">
       <section class="catalog" aria-label="Technique list">
@@ -205,9 +205,9 @@
             <p class="excerpt">{{ t.summary || 'No summary yet.' }}</p>
             <div class="row tags">
               @for (key of tagList(t); track key) {
-                <span class="chip" [style.color]="tagColor(key)">{{ key }}</span>
+                <mg-chip [color]="tagColor(key)">{{ key }}</mg-chip>
               }
-              @if (t.requiresEncoding) { <span class="chip" style="color: #38bdf8" title="Relies on the encoding pipeline">⚡ encoding</span> }
+              @if (t.requiresEncoding) { <mg-chip variant="sky" title="Relies on the encoding pipeline">⚡ encoding</mg-chip> }
             </div>
           </button>
         } @empty {
@@ -232,7 +232,7 @@
             <h2>{{ t.title }}</h2>
             <div class="row">
               @for (key of tagList(t); track key) {
-                <span class="chip" [style.color]="tagColor(key)">{{ key }}</span>
+                <mg-chip [color]="tagColor(key)">{{ key }}</mg-chip>
               }
               <span class="grow"></span
               ><button class="btn" (click)="edit(t)">Edit technique</button>

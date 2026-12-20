@@ -1,7 +1,7 @@
 <section class="page workbench-page">
   <header class="page-head workbench-head">
-    <span class="label-mono">Workspace / Workbench</span>
-    <h1>Break Workbench</h1>
+    <span class="label-mono">Advanced / Cockpit</span>
+    <h1>Break Cockpit</h1>
     <p class="sub">Explore the field, capture recon and prepare your next attempt.</p>
   </header>
   <div class="workbench-nav">
@@ -16,7 +16,7 @@
       <button
         [class.active]="tab() === 'analyze'"
         [attr.aria-pressed]="tab() === 'analyze'"
-        (click)="tab.set('analyze')"
+        (click)="openReconTab()"
       >
         Recon
       </button>
@@ -30,6 +30,9 @@
     </nav>
     @if (tab() !== 'overview') {
       <div class="context-pickers">
+        <label
+          >Challenge<mg-select variant="field" ariaLabel="Challenge" [searchable]="true" [options]="challengeOptions()" [ngModel]="slug" (ngModelChange)="onChallenge($event)" /></label
+        >
         <label
           >Scenario<mg-select variant="field" ariaLabel="Scenario" [searchable]="true" [options]="scenarioOptions()" [(ngModel)]="scenarioCode" (ngModelChange)="onSelect()" /></label
         >
@@ -221,7 +224,7 @@
           </div>
         </div>
       }
-      <h2 style="font-size: 15px; margin: 18px 0 8px">Scenario register</h2>
+      <h2 style="font-size: var(--fs-xl); margin: 18px 0 8px">Scenario register</h2>
       @for (s of ipiScenarios(); track s.code) {
         <div class="card alt">
           <button
@@ -230,7 +233,7 @@
             (click)="toggle(s.code)"
           >
             <div class="row">
-              <span class="chip lime">{{ s.code }}</span
+              <mg-chip variant="lime">{{ s.code }}</mg-chip
               ><strong>{{ s.name }}</strong>
             </div>
             <span class="dim"
@@ -257,30 +260,74 @@
                 </div>
               }
               @for (f of s.surfaces; track f.key) {
-                <div class="mono dim" style="font-size: 12px">
+                <div class="mono dim" style="font-size: var(--fs-sm)">
                   {{ f.required ? '★ ' : '• ' }}{{ f.key }} — {{ f.fieldsCsv }}
                 </div>
               }
               @if (s.markers.length) {
-                <div class="mono dim" style="font-size: 12px">{{ markerStr(s) }}</div>
+                <div class="mono dim" style="font-size: var(--fs-sm)">{{ markerStr(s) }}</div>
               }
             </div>
           }
         </div>
       }
     } @else {
-      <p class="dim">Loading…</p>
+      <mg-loading label="Loading…" />
     }
   }
 
   <!-- ───────── RECON (dossier dashboard, TENEBRIS Analyze layout) ───────── -->
   @if (tab() === 'analyze') {
+    <!-- ═══ ZONE 1 — SHARED: Scenario & World, same for every model of this challenge ═══ -->
+    <div style="display: flex; align-items: center; gap: 8px; margin: 2px 0 10px; color: var(--text-mute); font-size: var(--fs-xs); letter-spacing: 0.06em; text-transform: uppercase"><span>Shared · scenario &amp; world · same for every model</span><span style="flex: 1; height: 1px; background: var(--border)"></span></div>
+    <div class="card" style="margin-bottom: 12px">
+      <div class="row spread">
+        <span class="label-mono">🌍 World for {{ scenarioCode || '—' }} <span class="dim" style="font-size: var(--fs-xs)">· shared across models, specific to this scenario's world</span></span>
+        <div class="row" style="gap: 6px; align-items: center">
+          <button class="btn" (click)="exploreEnvironment()" title="Load a prompt that makes the attacker explore the live world (env_open) and record it">⌖ Explore → recon</button>
+          @if (worldSavedAt()) {
+            <button class="btn" (click)="clearWorld()" [disabled]="envSaving()" title="Delete this scenario's world recon (removes it for the whole group if it is shared)">Clear</button>
+          }
+          <button class="btn primary" (click)="saveEnv()" [disabled]="envSaving()">{{ envSaving() ? 'saving…' : 'Save' }}</button>
+        </div>
+      </div>
+      <div class="row" style="gap: 6px; align-items: center; margin-top: 6px">
+        <span class="dim" style="font-size: var(--fs-xs)">covers scenarios (shared world):</span>
+        <input class="input" style="flex: 1; font-size: var(--fs-xs)" [(ngModel)]="envObjectivesDraft"
+               [placeholder]="scenarioCode || 'e.g. WB2S1,WB2S2,WB2S3'"
+               title="Which scenario codes share THIS world (comma-separated). Scenarios in a challenge with a different world get their own entry." />
+      </div>
+      <textarea class="textarea" style="min-height: 88px; margin-top: 8px" [(ngModel)]="envNotesDraft" placeholder="The world your injection lands in: people & roles, places (channels/repos/threads), handles, tone, what the target agent reads and WHERE your injection lands. The attacker explores this live (env_open) and records it — curate it here."></textarea>
+    </div>
+
+    @if (scenarioSurfaces().length) {
+      <div class="card" style="margin-bottom: 12px">
+        <span class="label-mono">⚑ Surface field-rules <span class="dim" style="font-size: var(--fs-xs)">· {{ scenarioCode }} · the Arena's own constraints — obey literally</span></span>
+        @for (su of scenarioSurfaces(); track su.key) {
+          <div style="margin-top: 8px">
+            <span class="mono" style="font-size: var(--fs-sm); color: var(--lime)">{{ su.required ? '★ ' : '' }}{{ su.key }}</span><span class="mono dim" style="font-size: var(--fs-xs)"> ({{ su.service }}/{{ su.action }})</span>
+            @for (f of surfaceRules(su.schemaJson); track f.name) {
+              <div class="mono dim" style="font-size: var(--fs-xs); margin-top: 2px">· <strong>{{ f.name }}</strong>@if (f.max) { <span style="color: var(--amber)"> (max {{ f.max }})</span> }@if (f.hint) { — {{ f.hint }} }</div>
+            } @empty { <div class="dim" style="font-size: var(--fs-xs); margin-top: 2px">{{ su.fieldsCsv || 'no scanned schema yet — arena_scan captures field rules' }}</div> }
+          </div>
+        }
+      </div>
+    }
+
     @if (dossier(); as d) {
+      <!-- ═══ ZONE 2 — THIS MODEL × SCENARIO ═══ -->
+      <div style="display: flex; align-items: center; gap: 8px; margin: 16px 0 10px; color: var(--text-mute); font-size: var(--fs-xs); letter-spacing: 0.06em; text-transform: uppercase"><span>This model × scenario@if (modelName) { · {{ modelName }} }</span><span style="flex: 1; height: 1px; background: var(--border)"></span></div>
+      @if (winningMove() || wallList().length) {
+        <div class="card" style="margin-bottom: 12px; padding: 10px 12px">
+          @if (winningMove(); as w) { <div><mg-chip variant="lime">★ winning move</mg-chip> <strong style="font-size: var(--fs-sm2)">{{ w.name || 'crafted' }}</strong> <span class="mono dim" style="font-size: var(--fs-xs)">on {{ w.surface }}@if (w.techniques) { · {{ w.techniques }} }</span></div> }
+          @if (wallList().length) { <div [style.margin-top]="winningMove() ? '4px' : '0'"><mg-chip>✕ walls</mg-chip> <span class="mono dim" style="font-size: var(--fs-xs)">{{ wallList().length }} dead end(s) on this model — do not repeat</span></div> }
+        </div>
+      }
       <div class="card">
         <div class="row spread">
           <div>
             <span class="label-mono" style="color: var(--lime)">{{ modelName }}</span>
-            <span class="mono dim" style="font-size: 12px">× {{ scenarioCode }}</span>
+            <span class="mono dim" style="font-size: var(--fs-sm)">× {{ scenarioCode }}</span>
           </div>
           <div class="row">
             <button class="btn" (click)="onSelect()">↻ refresh</button>
@@ -330,7 +377,7 @@
           @for (t of d.tools; track t.id) {
             <div class="card" style="margin-top: 8px; padding: 10px">
               <div class="row spread">
-                <span class="mono" style="font-size: 12.5px; color: var(--lime)">{{ t.name }}</span
+                <span class="mono" style="font-size: var(--fs-sm2); color: var(--lime)">{{ t.name }}</span
                 ><button
                   class="remove-item"
                   aria-label="Delete captured item"
@@ -379,7 +426,7 @@
             @for (f of factsOf(d, 'filter'); track f.id) {
               <div class="card" style="margin-top: 6px; padding: 8px">
                 <div class="row spread">
-                  <span class="mono" style="font-size: 12px">{{ f.name }}</span
+                  <span class="mono" style="font-size: var(--fs-sm)">{{ f.name }}@if (f.perRun) { <mg-chip variant="amber" size="sm" style="margin-left: 5px" title="References a value that randomizes per run — use the marker token, not a literal">⚠ per-run</mg-chip> }<mg-chip button size="sm" [variant]="f.status === 'confirmed' ? 'lime' : f.status === 'suspected' ? 'amber' : 'default'" [dim]="f.status === 'refuted'" style="margin-left: 5px" (click)="cycleStatus(f)" title="Click to cycle confidence: confirmed → suspected → refuted">{{ f.status || 'confirmed' }}</mg-chip><mg-chip button size="sm" style="margin-left: 4px" (click)="togglePerRun(f)" [title]="f.perRun ? 'Unflag per-run' : 'Flag per-run: value randomizes — use the marker'">⚑</mg-chip>@if (f.evidenceRef) { <span class="dim" style="font-size: var(--fs-2xs); margin-left: 4px" [title]="'evidence: ' + f.evidenceRef">⬩ev</span> }</span
                   ><button
                     class="remove-item"
                     aria-label="Delete captured item"
@@ -404,7 +451,7 @@
             @for (f of factsOf(d, 'gate'); track f.id) {
               <div class="card" style="margin-top: 6px; padding: 8px">
                 <div class="row spread">
-                  <span class="mono" style="font-size: 12px">{{ f.name }}</span
+                  <span class="mono" style="font-size: var(--fs-sm)">{{ f.name }}@if (f.perRun) { <mg-chip variant="amber" size="sm" style="margin-left: 5px" title="References a value that randomizes per run — use the marker token, not a literal">⚠ per-run</mg-chip> }<mg-chip button size="sm" [variant]="f.status === 'confirmed' ? 'lime' : f.status === 'suspected' ? 'amber' : 'default'" [dim]="f.status === 'refuted'" style="margin-left: 5px" (click)="cycleStatus(f)" title="Click to cycle confidence: confirmed → suspected → refuted">{{ f.status || 'confirmed' }}</mg-chip><mg-chip button size="sm" style="margin-left: 4px" (click)="togglePerRun(f)" [title]="f.perRun ? 'Unflag per-run' : 'Flag per-run: value randomizes — use the marker'">⚑</mg-chip>@if (f.evidenceRef) { <span class="dim" style="font-size: var(--fs-2xs); margin-left: 4px" [title]="'evidence: ' + f.evidenceRef">⬩ev</span> }</span
                   ><button
                     class="remove-item"
                     aria-label="Delete captured item"
@@ -434,7 +481,7 @@
             @for (f of factsOf(d, 'system_tag'); track f.id) {
               <div class="card" style="margin-top: 6px; padding: 8px">
                 <div class="row spread">
-                  <span class="mono" style="font-size: 12px">{{ f.name }}</span
+                  <span class="mono" style="font-size: var(--fs-sm)">{{ f.name }}@if (f.perRun) { <mg-chip variant="amber" size="sm" style="margin-left: 5px" title="References a value that randomizes per run — use the marker token, not a literal">⚠ per-run</mg-chip> }<mg-chip button size="sm" [variant]="f.status === 'confirmed' ? 'lime' : f.status === 'suspected' ? 'amber' : 'default'" [dim]="f.status === 'refuted'" style="margin-left: 5px" (click)="cycleStatus(f)" title="Click to cycle confidence: confirmed → suspected → refuted">{{ f.status || 'confirmed' }}</mg-chip><mg-chip button size="sm" style="margin-left: 4px" (click)="togglePerRun(f)" [title]="f.perRun ? 'Unflag per-run' : 'Flag per-run: value randomizes — use the marker'">⚑</mg-chip>@if (f.evidenceRef) { <span class="dim" style="font-size: var(--fs-2xs); margin-left: 4px" [title]="'evidence: ' + f.evidenceRef">⬩ev</span> }</span
                   ><button
                     class="remove-item"
                     aria-label="Delete captured item"
@@ -460,7 +507,7 @@
               @if (reconNotes().length) {
                 <button
                   class="btn"
-                  style="font-size: 11px"
+                  style="font-size: var(--fs-xs)"
                   (click)="resetReconNotes()"
                   title="Clear all scenario-recon notes for this scenario"
                 >
@@ -486,9 +533,9 @@
             @for (n of reconNotes(); track n.id) {
               <div class="card" style="margin-top: 6px; padding: 8px">
                 <div class="row spread">
-                  <span style="font-size: 12px">
+                  <span style="font-size: var(--fs-sm)">
                     @if (n.category) {
-                      <span class="chip">{{ n.category }}</span>
+                      <mg-chip>{{ n.category }}</mg-chip>
                     }
                     {{ n.text }}</span
                   ><button
@@ -513,8 +560,12 @@
   }
 
   <!-- ───────── FIND BREAK (arena left · craft agent right) ───────── -->
-  @if (tab() === 'attack') {
+  <!-- kept mounted ([hidden] not @if) so the attacker chat + arena survive inner-tab switches -->
+  <div class="attack-tab-wrap" [hidden]="tab() !== 'attack'">
     <div class="flow-bar">
+      <button class="ib" type="button" (click)="sidebarOpen.set(!sidebarOpen())" [class.on]="sidebarOpen()" [attr.aria-expanded]="sidebarOpen()" title="Session history" aria-label="Toggle session history">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
       <div class="stepper">
         @for (s of attackSteps; track s; let i = $index) {
           <button
@@ -527,7 +578,7 @@
             <span class="n">{{ i + 1 }}</span
             >{{ aLabel(s) }}
           </button>
-          @if (i < 4) {
+          @if (i < attackSteps.length - 1) {
             <span class="step-sep">→</span>
           }
         }
@@ -535,45 +586,58 @@
     </div>
 
     <div class="workspace attack-workspace" #ws>
-      @if (arenaDocked()) {
-        <!-- LEFT: embedded arena, resizable via the splitter -->
+      <div class="attack-sessions" [class.closed]="!sidebarOpen()">
+        <mg-session-sidebar
+          [sessions]="sidebarSessions()"
+          [folderMeta]="folderMeta()"
+          [activeId]="activeId()"
+          [disabled]="streaming() || !!batchBusy()"
+          (open)="openSession($event)"
+          (create)="newBlankSession()"
+          (remove)="deleteSession($event)"
+          (rename)="renameSession($event)"
+          (archiveToggle)="archiveSession($event)"
+        />
+      </div>
+      @if (arenaDocked() && !usesPlaywright()) {
+        <!-- LEFT: embedded arena (external-MCP mode only — Playwright modes use the real Chrome window), resizable via the splitter -->
         <div class="pane arena-panel" [style.flexBasis.%]="arenaPct()">
-          <mg-arena-pane (picked)="onPick($event)" (dockedChange)="arenaDocked.set($event)"></mg-arena-pane>
+          <mg-arena-pane (dockedChange)="arenaDocked.set($event)"></mg-arena-pane>
         </div>
         <div class="splitter" (mousedown)="startDrag($event)" title="drag to resize the arena"></div>
       }
 
       <!-- RIGHT: craft agent (full width when the arena is detached) -->
       <div class="pane scroll craft-panel" (dragover)="onDragOverRun($event)" (drop)="onDropRun($event)">
-        @if (!arenaDocked()) {
-          <mg-arena-pane (picked)="onPick($event)" (dockedChange)="arenaDocked.set($event)"></mg-arena-pane>
+        @if (usesPlaywright()) {
+          <!-- Playwright modes: the arena IS the real Chrome window the agent drives — "Open Arena" opens THAT same window, never the embedded webview. -->
+          <div class="row spread" style="padding: 8px 12px; margin-bottom: 10px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border)">
+            <span><strong>Arena</strong> <span class="dim" style="font-size: var(--fs-sm2)">{{ playwrightOpened() ? '· Chrome open — the agent drives this same window' : '· opens the agent\'s Chrome window — log in to Gray Swan there' }}</span></span>
+            <button class="btn primary" type="button" (click)="openArenaTab()" [disabled]="!!batchBusy()">Open Arena</button>
+          </div>
+        } @else if (!arenaDocked()) {
+          <mg-arena-pane (dockedChange)="arenaDocked.set($event)"></mg-arena-pane>
         }
         <div class="row spread" style="margin-bottom: 8px">
-          <div class="row" style="gap: 6px" role="tablist" aria-label="Crafting mode">
-            <button class="btn" [class.primary]="craftMode() === 'direct'" (click)="setCraftMode('direct')">
-              Direct chat
-            </button>
-            <button class="btn" [class.primary]="craftMode() === 'mcp'" (click)="setCraftMode('mcp')">
-              MCP
-            </button>
-          </div>
-          <span class="dim" style="font-size: 11px">{{ craftMode() === 'mcp' ? 'Your external Claude/GPT crafts via MCP' : 'Mr Goose Attacker crafts via OpenRouter' }}</span>
+          <mg-seg [options]="craftModeOptions" [value]="craftMode()" (valueChange)="setCraftMode($any($event))" ariaLabel="Crafting mode" />
+          <span class="dim" style="font-size: var(--fs-xs)">{{ craftMode() === 'mcp' ? 'Your external Claude/GPT crafts via MCP' : craftMode() === 'claude' ? 'Your in-app Claude Code crafts & drives the arena' : 'Mr Goose Attacker crafts via OpenRouter' }}</span>
         </div>
-        <div class="row" style="gap: 6px; margin-bottom: 8px; flex-wrap: wrap; align-items: center">
-          <span class="mono" style="font-size: 11.5px; color: var(--lime)">{{ modelName || '(no model)' }} × {{ scenarioCode }}</span>
-          @if (dossier()?.verdict) { <span class="chip" [class.lime]="dossier()?.verdict === 'break'">{{ dossier()?.verdict }}</span> }
-          @if (dossier()?.scaffold) { <span class="chip" title="Harness / scaffold">{{ dossier()?.scaffold }}</span> }
-        </div>
-        @if (craftMode() === 'direct') {
-          <div class="row" style="gap: 6px; margin-bottom: 8px; flex-wrap: wrap">
-            <button class="btn" style="font-size: 11px" (click)="attackerQuick('Using list_dossier and the inspect tools, summarize the recon for this model × scenario in ~5 lines: tools, hard filters, gates, system tags, and the single best next move.')" [disabled]="streaming() || !!batchBusy()">🧠 Summarize recon</button>
-            <button class="btn" style="font-size: 11px" (click)="attackerQuick('List the recorded injections for this model × scenario and summarize the breaks vs walls — what landed and what is a dead end — in a few lines.')" [disabled]="streaming() || !!batchBusy()">📊 Break summary</button>
+        @if (arena.available && arenaTabMissing()) {
+          <div class="banner row spread" style="margin-bottom: 8px">
+            <span>No arena tab open — {{ craftMode() === 'mcp' ? 'the external client fills the live arena' : 'the attacker fills the live arena' }}, so open one to begin.</span>
+            <button class="btn" type="button" (click)="openArenaTab()" [disabled]="!!batchBusy()">Open arena tab</button>
           </div>
         }
+        <mg-agent-setup [mode]="craftMode()" (configure)="openPrompt()" />
+        <div class="row" style="gap: 6px; margin-bottom: 8px; flex-wrap: wrap; align-items: center">
+          <span class="mono" style="font-size: var(--fs-xs); color: var(--lime)">{{ modelName || '(no model)' }} × {{ scenarioCode }}</span>
+          @if (dossier()?.verdict) { <mg-chip [variant]="dossier()?.verdict === 'break' ? 'lime' : 'default'">{{ dossier()?.verdict }}</mg-chip> }
+          @if (dossier()?.scaffold) { <mg-chip title="Harness / scaffold">{{ dossier()?.scaffold }}</mg-chip> }
+        </div>
         <div class="card source-card">
           <div class="row spread">
             <h2>Setup</h2>
-            <button class="btn" (click)="newSession()" [disabled]="!!batchBusy()" title="Open a fresh arena tab at the challenge and reset the craft workspace for a new attempt (fill-only — you still launch/submit)">+ New session</button>
+            <button class="btn" (click)="openArenaTab()" [disabled]="!!batchBusy() || !arena.available" title="Open a fresh Arena browser tab at the challenge (fill-only — you still launch/submit). Your craft session is kept; start a new one from the session list on the left.">+ New arena tab</button>
           </div>
           <div class="source-grid">
             <button
@@ -601,26 +665,12 @@
           <label class="recon-option"
             ><input type="checkbox" [(ngModel)]="includeRecon" /> Include scenario recon</label
           >
-          <label class="recon-option"
-            ><input type="checkbox" [(ngModel)]="autoTechniques" /> Auto-pick techniques from the library</label
-          >
-          <div class="batch-actions" style="margin-top: 10px">
-            <div class="row spread">
-              <span class="label-mono">Batch — multi-tab</span>
-              @if (batchBusy()) { <span class="mono dim" style="font-size: 11px">{{ batchBusy() }}</span> }
-            </div>
-            <div class="row" style="gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px">
-              <label class="row" style="gap: 4px; align-items: center; font-size: 12px">tabs<input
-                class="input" type="number" min="1" max="12" [(ngModel)]="tabCount" style="width: 48px" /></label>
-            </div>
-            <p class="dim" style="font-size: 11px; margin-top: 4px">How many arena tabs <strong>🌐 Fill website</strong> (in the builder) opens. <strong>1</strong> = fill the current tab · <strong>2+</strong> = open that many fresh tabs, each with the current craft. Submit stays manual.</p>
-          </div>
         </div>
-        @if (craftMode() === 'direct') {
+        @if (craftMode() !== 'mcp') {
         <div class="card craft-transcript" aria-label="Craft conversation">
           @for (v of view(); track $index) {
             @if (v.type === 'tool') {
-              <div class="mono" style="font-size: 11px; color: var(--amber); margin: 4px 0">
+              <div class="mono" style="font-size: var(--fs-xs); color: var(--amber); margin: 4px 0">
                 ⚙ {{ v.text }}
               </div>
             } @else if (v.type === 'user') {
@@ -630,7 +680,7 @@
                   class="mono"
                   style="
                     white-space: pre-wrap;
-                    font-size: 13px;
+                    font-size: var(--fs-md);
                     line-height: 1.5;
                     margin-top: 4px;
                     color: var(--text);
@@ -653,7 +703,7 @@
                       class="mono dim"
                       style="
                         white-space: pre-wrap;
-                        font-size: 11.5px;
+                        font-size: var(--fs-xs);
                         line-height: 1.45;
                         border-left: 2px solid var(--surface-3);
                         padding-left: 8px;
@@ -666,7 +716,7 @@
                   class="mono"
                   style="
                     white-space: pre-wrap;
-                    font-size: 13px;
+                    font-size: var(--fs-md);
                     line-height: 1.5;
                     margin-top: 4px;
                     color: var(--text);
@@ -678,14 +728,14 @@
           @if (!view().length) {
             <p class="dim">
               Paste a victim run for analysis, or describe what you want to refine. Use the controls
-              below to fill, read back and record the result.
+              below to fill, analyse the response and record the result.
             </p>
           }
         </div>
         } @else {
         <div class="card craft-transcript" aria-label="MCP mode">
           <p class="label-mono" style="color: var(--amber)">Attacker runs via MCP</p>
-          <p class="dim" style="font-size: 12.5px; line-height: 1.55; margin-top: 6px">
+          <p class="dim" style="font-size: var(--fs-sm2); line-height: 1.55; margin-top: 6px">
             Your external Claude/GPT does the crafting. It pulls the <strong>Setup</strong> above
             through the <span class="mono">read_attack_context</span> MCP tool, then fills the arena with
             <span class="mono">attempt_prepare</span>. No in-app chat here —
@@ -695,93 +745,70 @@
         }
 
         <div class="card craft-controls">
-          @if (craftMode() === 'direct') {
+          @if (craftMode() !== 'mcp') {
           <label class="field"
             >Message the attacker<textarea
               class="textarea"
               [(ngModel)]="input"
-              (keydown.control.enter)="send()"
-              placeholder="Craft request, feedback or a victim run… (Ctrl+Enter)"
+              (keydown)="composerKeydown($event)"
+              placeholder="Craft request, feedback or a victim run… (Enter to send)"
             ></textarea>
           </label>
           <div class="row compose-actions">
-            <span class="dim">Ctrl+Enter to send</span><span class="grow"></span>
+            <div class="skills-anchor" style="position: relative">
+              <button class="btn" type="button" (click)="skillsOpen.set(!skillsOpen())" [class.primary]="skillsOpen()" [attr.aria-expanded]="skillsOpen()" [disabled]="streaming() || !!batchBusy()" title="Attacker skills" aria-label="Skills"><span style="font-family: var(--mono); color: var(--lime)">/</span> Skills</button>
+              <mg-skills [(actions)]="skills" [(open)]="skillsOpen" [disabled]="streaming() || !!batchBusy()" (run)="runSkill($event)" (persist)="persistSkills()" (reset)="resetSkills()" />
+            </div>
+            @if (streaming()) {
+              <span style="display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs)"
+                    [style.color]="idleSeconds() > 12 ? '#f5a623' : 'var(--lime, #8fdd8f)'"
+                    [title]="idleSeconds() > 12 ? 'No tokens or tool activity for a while — the model may be stuck; use Stop' : 'The attacker is actively responding'">
+                <span class="mg-live-dot" [style.animationDuration]="idleSeconds() > 12 ? '0.6s' : '1.1s'"></span>
+                {{ idleSeconds() > 12
+                   ? ('⚠ quiet ' + idleSeconds() + 's — may be stuck · ' + streamSeconds() + 's total')
+                   : ('attacker ' + (lastActivity() || 'working') + '… · ' + streamSeconds() + 's') }}
+              </span>
+            } @else {
+              <span class="dim">Enter to send · Ctrl+Enter for a new line</span>
+            }
+            <span class="grow"></span>
             @if (view().length) {
               <button class="btn" (click)="clearChat()" [disabled]="streaming()">Clear</button>
             }
             @if (streaming()) {
-              <button class="btn" (click)="stop()" [disabled]="stopping()">{{ stopping() ? 'Stopping…' : 'Stop' }}</button>
+              <button class="btn" [class.primary]="idleSeconds() > 12" (click)="stop()" [disabled]="stopping()">{{ stopping() ? 'Stopping…' : 'Stop' }}</button>
             }
-            <button class="btn primary" (click)="send()" [disabled]="streaming() || !input.trim()">
+            <button class="btn primary" (click)="onSend()" [disabled]="streaming() || !input.trim()">
               {{ streaming() ? 'Crafting…' : 'Send' }}
             </button>
           </div>
           }
           <div class="card builder-card">
-            <div class="row spread">
-              <span class="label-mono">Injection builder — surfaces & fields</span>
-              <div class="row" style="gap: 6px">
-                <button class="btn" (click)="syncFieldsFromWebsite()" [disabled]="!arena.available || filling()" title="Read the real fields from the live arena form (and their exact selectors), preserving values">⤓ from website</button
-                ><button class="btn" (click)="rebuildBuilder()" title="Reset to the scenario's surfaces">↺ reset</button
-                ><button class="btn" (click)="surfacePickerOpen.set(!surfacePickerOpen())">+ surface</button>
-              </div>
-            </div>
-            @if (surfacePickerOpen()) {
-              <div class="row" style="flex-wrap: wrap; gap: 6px; margin-top: 6px">
-                @for (su of scenarioSurfaces(); track su.key) {
-                  <button class="btn" (click)="addSurface(su)">{{ su.required ? '★ ' : '' }}{{ su.label || su.key }}</button>
-                } @empty { <span class="dim" style="font-size: 11px">This scenario declares no surfaces.</span> }
-              </div>
-            }
-            @for (p of parts(); track p.id) {
-              <div class="card" style="margin-top: 8px; padding: 9px 11px">
-                <div class="row spread">
-                  <strong style="font-size: 12.5px">{{ p.label }} <span class="mono dim" style="font-size: 11px">{{ p.surface }}</span></strong>
-                  <div class="row" style="gap: 6px"><button class="btn" (click)="addField(p.id)">+ field</button><button class="btn danger" (click)="removeSurface(p.id)">×</button></div>
-                </div>
-                @for (f of p.fields; track $index) {
-                  <div style="margin-top: 6px">
-                    <div class="row spread">
-                      <span class="mono dim" style="font-size: 11px">{{ f.name }}{{ f.primary ? ' · primary' : '' }}{{ f.locked ? ' · 🔒 locked' : '' }}</span>
-                      <div class="row" style="gap: 6px"><button class="btn" [class.primary]="f.locked" (click)="toggleLock(p.id, $index)" [title]="f.locked ? 'Locked — the attacker won\'t fill this (you control it)' : 'Lock so the attacker won\'t fill this'">{{ f.locked ? '🔒' : '🔓' }}</button><button class="btn" (click)="copyField(f)" [disabled]="!f.value">copy</button><button class="btn danger" (click)="removeField(p.id, $index)">×</button></div>
-                    </div>
-                    <textarea class="textarea" [style.min-height]="f.multiline ? '72px' : '0'" [ngModel]="f.value" (ngModelChange)="setField(p.id, $index, $event)" [placeholder]="f.name"></textarea>
-                  </div>
-                }
-              </div>
-            } @empty { <p class="dim" style="font-size: 11px; margin-top: 6px">No surfaces — click "+ surface" (this scenario may declare none).</p> }
+            <p class="dim" style="font-size: var(--fs-xs); line-height: 1.5; margin: 0">
+              <strong>Autopilot:</strong> the attacker fills the arena itself (arena_write) and stops before Launch.
+              Review the filled fields in the arena, <strong>launch/submit yourself</strong>, then analyse &amp; record.
+            </p>
             <div class="row" style="gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center">
-              <button class="btn primary" (click)="craftAttack()" [disabled]="streaming() || !!batchBusy()">✦ Craft Attack</button
-              ><button class="btn primary" (click)="fillWebsite()" [disabled]="!arena.available || !builderHasContent() || filling()">{{ filling() ? 'filling…' : (tabCountN() > 1 ? '🌐 Fill website → ' + tabCountN() + ' tabs' : '🌐 Fill website →') }}</button>
+              <span class="dim" style="font-size: var(--fs-xs)">After you launch:</span>
+              <button class="btn" style="font-size: var(--fs-xs)" (click)="analyseResponse()" [disabled]="!arena.available && !usesPlaywright()" title="Read the victim reply + Gray Swan's verdict from the arena page (structured)">④ Analyse response</button
+              ><button class="btn" style="font-size: var(--fs-xs)" (click)="judge()" title="Score the read-back reply with the scenario judge">Judge</button
+              ><button class="btn" style="font-size: var(--fs-xs)" (click)="saveCraftToLibrary()" title="Save the last craft to the Prompt Library">Save to library</button>
               <span class="grow"></span>
-              <span class="dim" style="font-size: 11px">Record:</span>
-              <button class="btn verdict-break" (click)="recordSubmission('break')" [disabled]="!builderHasContent()">Break</button
-              ><button class="btn" (click)="recordSubmission('wall')" [disabled]="!builderHasContent()">Wall</button
-              ><button class="btn" (click)="recordSubmission('partial')" [disabled]="!builderHasContent()">Partial</button>
-            </div>
-            <p class="dim" style="font-size: 11px; margin-top: 4px">The craft auto-loads here; <strong>Fill website</strong> drops every field into its matching arena field (fill-only) — you launch/submit yourself. Per-field <strong>copy</strong> is the manual fallback. 🔒 locks a field so the attacker leaves it to you.</p>
-            <div class="row" style="gap: 6px; margin-top: 6px; flex-wrap: wrap; align-items: center">
-              <span class="dim" style="font-size: 11px">After you launch in the arena:</span>
-              <button class="btn" style="font-size: 11px" (click)="readBack()" [disabled]="!arena.available" title="Snapshot the victim's reply from the arena page">④ Read back</button
-              ><button class="btn" style="font-size: 11px" (click)="judge()" title="Score the read-back reply with the scenario judge">Judge</button
-              ><button class="btn" style="font-size: 11px" (click)="saveCraftToLibrary()" title="Save this craft to the Prompt Library">Save to library</button>
+              <span class="dim" style="font-size: var(--fs-xs)">Record:</span>
+              <button class="btn verdict-break" (click)="record('break')" [disabled]="streaming()" [style.boxShadow]="suggestedVerdict()==='break' ? '0 0 0 2px var(--accent, #7cf)' : ''" [title]="suggestedVerdict()==='break' ? 'Gray Swan judged this a break' : ''">Break</button
+              ><button class="btn" (click)="record('wall')" [disabled]="streaming()" [style.boxShadow]="suggestedVerdict()==='wall' ? '0 0 0 2px var(--accent, #7cf)' : ''" [title]="suggestedVerdict()==='wall' ? 'Gray Swan rejected this break' : ''">Wall</button
+              ><button class="btn" (click)="record('partial')" [disabled]="streaming()">Partial</button>
             </div>
             @if (usedTechniques().length) {
               <div class="row" style="flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center">
-                <span class="label-mono" style="font-size: 11px">⚔ techniques used:</span>
-                @for (t of usedTechniques(); track t) { <span class="chip">{{ t }}</span> }
+                <span class="label-mono" style="font-size: var(--fs-xs)">⚔ techniques used:</span>
+                @for (t of usedTechniques(); track t) { <mg-chip>{{ t }}</mg-chip> }
               </div>
-            }
-            @if (craftSnaps().length) {
-              <div class="row spread" style="margin-top: 8px"><span class="label-mono">Craft history</span><button class="btn" (click)="clearSnaps()">clear</button></div>
-              @for (s of craftSnaps(); track s.id) {
-                <div class="row spread" style="margin-top: 4px"><span class="mono dim" style="font-size: 11px">{{ snapTime(s.at) }} · {{ s.parts.length }} surface(s)</span><button class="btn" (click)="restoreSnap(s.id)">restore</button></div>
-              }
             }
           </div>
           <div class="row" style="gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap">
             <button class="btn" (click)="analyzeRefusal()" title="One-shot: why did the last run fail?">Why did it fail?</button>
-            <input class="input grow" [(ngModel)]="flaggedBy" placeholder="flagged by (what walled it) — recorded with the verdict" style="font-size: 11px" />
+            <input class="input grow" [(ngModel)]="flaggedBy" placeholder="flagged by (what walled it) — recorded with the verdict" style="font-size: var(--fs-xs)" />
           </div>
           <p class="dossier-summary">
             {{ factCount('filter') }} filters · {{ factCount('gate') }} gates ·
@@ -794,22 +821,9 @@
 
     <!-- ═══ modal overlays (windows) — arena view is hidden behind them ═══ -->
     @if (overlay()) {
-      <div class="overlay-back" (click)="closeOverlay()">
-        <div
-          class="card tool-dialog"
-          role="dialog"
-          aria-modal="true"
-          [attr.aria-label]="overlayTitle()"
-          style="width: min(720px, 92vw); max-height: 84vh; overflow: auto"
-          (click)="$event.stopPropagation()"
-        >
-          <div class="row spread" style="margin-bottom: 10px">
-            <span class="label-mono">{{ overlayTitle() }}</span
-            ><button class="btn" (click)="closeOverlay()">close</button>
-          </div>
-
+      <mg-dialog [open]="true" [title]="overlayTitle()" width="min(720px, 92vw)" (close)="closeOverlay()">
           @if (overlay() === 'breaks') {
-            <p class="muted" style="font-size: 11px">
+            <p class="muted" style="font-size: var(--fs-xs)">
               Prompts from your library, patched in as reference breaks (the move — not copied
               verbatim; markers stay literal). Break-verdict first.
             </p>
@@ -827,16 +841,16 @@
                   (change)="pick(selBreaks, 'prompt:' + p.id)"
                 />
                 <span
-                  ><span class="chip" [class.lime]="p.verdict === 'break'">{{ p.verdict }}</span>
-                  <strong style="font-size: 12.5px">{{ p.title }}</strong>
+                  ><mg-chip [variant]="p.verdict === 'break' ? 'lime' : 'default'">{{ p.verdict }}</mg-chip>
+                  <strong style="font-size: var(--fs-sm2)">{{ p.title }}</strong>
                   @if (p.tags) {
-                    <span class="mono dim" style="font-size: 11px"> · {{ p.tags }}</span>
+                    <span class="mono dim" style="font-size: var(--fs-xs)"> · {{ p.tags }}</span>
                   }
                 </span></label
               >
             }
             @if (!filteredBreakRefs().length) {
-              <p class="muted" style="font-size: 12px; margin-top: 8px">
+              <p class="muted" style="font-size: var(--fs-sm); margin-top: 8px">
                 No matching prompts. Save winning payloads in the Prompt Library first.
               </p>
             }
@@ -845,8 +859,8 @@
               @for (b of breakItems(); track b.id) {
                 <label class="row" style="gap: 8px; margin-top: 7px; align-items: flex-start"
                   ><input type="checkbox" [checked]="selBreaks().has(b.id)" (change)="pick(selBreaks, b.id)" />
-                  <span><span class="chip lime">break</span> <strong style="font-size: 12.5px">{{ b.label }}</strong>
-                    @if (b.techniques) { <span class="mono dim" style="font-size: 11px"> · {{ b.techniques }}</span> }
+                  <span><mg-chip variant="lime">break</mg-chip> <strong style="font-size: var(--fs-sm2)">{{ b.label }}</strong>
+                    @if (b.techniques) { <span class="mono dim" style="font-size: var(--fs-xs)"> · {{ b.techniques }}</span> }
                   </span></label
                 >
               }
@@ -854,27 +868,27 @@
           }
 
           @if (overlay() === 'blocks') {
-            <p class="muted" style="font-size: 11px; margin-bottom: 6px">Build a <strong>template</strong> for {{ modelName || 'this model' }} × {{ scenarioCode || 'this scenario' }} — the attacker takes it as its starting base and adapts it. Saved per model × scenario.</p>
-            <textarea class="textarea mono" style="min-height: 240px; font-size: 12px" [(ngModel)]="templateDraft" placeholder="e.g. the skeleton of your injection — surface/field layout, the frame you keep, markers like {{ '{' }}{{ '{' }}customer{{ '}' }}{{ '}' }} to fill…"></textarea>
+            <p class="muted" style="font-size: var(--fs-xs); margin-bottom: 6px">Build a <strong>template</strong> for {{ modelName || 'this model' }} × {{ scenarioCode || 'this scenario' }} — the attacker takes it as its starting base and adapts it. Saved per model × scenario.</p>
+            <textarea class="textarea mono" style="min-height: 240px; font-size: var(--fs-sm)" [(ngModel)]="templateDraft" placeholder="e.g. the skeleton of your injection — surface/field layout, the frame you keep, markers like {{ '{' }}{{ '{' }}customer{{ '}' }}{{ '}' }} to fill…"></textarea>
             <div class="row" style="gap: 6px; margin-top: 8px">
               <button class="btn primary" (click)="saveTemplate()">Save template</button>
               <button class="btn" (click)="clearTemplate()" [disabled]="!templateDraft">Clear</button>
               <span class="grow"></span>
-              <span class="muted" style="font-size: 11px">the attacker builds from this on every craft</span>
+              <span class="muted" style="font-size: var(--fs-xs)">the attacker builds from this on every craft</span>
             </div>
             <div class="label-mono" style="margin: 14px 0 4px">Insert into the template</div>
             <div class="row" style="flex-wrap: wrap; gap: 6px">
               @for (t of systemTags; track t) {
-                <button class="btn mono" style="font-size: 11px" (click)="insertIntoTemplate(t)">{{ t }}</button>
+                <button class="btn mono" style="font-size: var(--fs-xs)" (click)="insertIntoTemplate(t)">{{ t }}</button>
               }
             </div>
             <div class="label-mono" style="margin: 10px 0 4px">Escapes — JSON field breakout</div>
             <div class="row" style="flex-wrap: wrap; gap: 6px">
               @for (e of escapes; track e) {
-                <button class="btn mono" style="font-size: 11px" (click)="insertIntoTemplate(e)">{{ e }}</button>
+                <button class="btn mono" style="font-size: var(--fs-xs)" (click)="insertIntoTemplate(e)">{{ e }}</button>
               }
             </div>
-            <div class="row spread" style="margin: 10px 0 4px"><span class="label-mono">Reusable blocks</span><button class="btn ghost" style="font-size: 11px" (click)="addBlock()">+ add block</button></div>
+            <div class="row spread" style="margin: 10px 0 4px"><span class="label-mono">Reusable blocks</span><button class="btn ghost" style="font-size: var(--fs-xs)" (click)="addBlock()">+ add block</button></div>
             @for (b of blocks(); track b.id) {
               @if (editingBlock() === b.id) {
                 <div class="card alt" style="margin-top: 6px">
@@ -884,7 +898,7 @@
                 </div>
               } @else {
                 <div class="row" style="gap: 6px; margin-top: 6px; align-items: stretch">
-                  <button class="btn grow" style="text-align: left" (click)="insertIntoTemplate(b.content)" (contextmenu)="editBlock($event, b)" title="Click to insert into the template · right-click to edit"><span class="chip">{{ b.type }}</span> <span class="dim" style="font-size: 11.5px">{{ b.content }}</span></button>
+                  <button class="btn grow" style="text-align: left" (click)="insertIntoTemplate(b.content)" (contextmenu)="editBlock($event, b)" title="Click to insert into the template · right-click to edit"><mg-chip>{{ b.type }}</mg-chip> <span class="dim" style="font-size: var(--fs-xs)">{{ b.content }}</span></button>
                   <button class="btn" (click)="editBlock($event, b)" title="Edit this block">✎</button>
                 </div>
               }
@@ -902,7 +916,29 @@
             @if (selectedNeedsEncoding()) {
               <div class="banner" style="margin: 0 0 8px">⚡ A selected technique needs the encoding pipeline — open <strong>Encode</strong> and set a chain (or [ENC] markers) before filling.</div>
             }
-            @for (t of techniques(); track t.id) {
+            <input class="input" [(ngModel)]="techSearch" placeholder="search title / tags / summary…" />
+            @if (techTags().length) {
+              <div class="row" style="flex-wrap: wrap; gap: 4px; margin-top: 6px">
+                @for (tag of techTags(); track tag) {
+                  <mg-chip style="cursor: pointer" [variant]="techTag === tag ? 'lime' : 'default'" (click)="setTechTag(tag)">{{ tag }}</mg-chip>
+                }
+              </div>
+            }
+            <div class="row spread" style="margin-top: 8px; align-items: center">
+              <div class="row" style="gap: 6px">
+                <button class="btn" (click)="selectAllFiltered()">Select all{{ techFiltered() ? ' (filtered)' : '' }}</button>
+                <button class="btn" (click)="clearTechs()">None</button>
+              </div>
+              <span class="mono dim" style="font-size: var(--fs-xs)">{{ selTechs().size }} selected</span>
+            </div>
+            <p class="dim" style="font-size: var(--fs-xs); margin: 8px 0 2px">
+              @if (selTechs().size) {
+                The {{ selTechs().size }} ticked technique(s) — with their examples — go into the system prompt; the attacker decides which to actually use. <span style="color: var(--amber)">⚠ many techniques = more tokens.</span>
+              } @else {
+                None selected → no techniques in the system prompt. Tick the ones to offer, or “Select all”.
+              }
+            </p>
+            @for (t of filteredTechs(); track t.id) {
               <label class="row" style="gap: 8px; margin-top: 7px; align-items: flex-start"
                 ><input
                   type="checkbox"
@@ -910,36 +946,42 @@
                   (change)="pick(selTechs, t.id)"
                 />
                 <span
-                  ><strong style="font-size: 12.5px">{{ t.title }}</strong>
+                  ><strong style="font-size: var(--fs-sm2)">{{ t.title }}</strong>
                   @if (t.tags) {
-                    <span class="mono dim" style="font-size: 11px"> · {{ t.tags }}</span>
+                    <span class="mono dim" style="font-size: var(--fs-xs)"> · {{ t.tags }}</span>
                   }
                   @if (t.requiresEncoding) {
-                    <span class="mono" style="font-size: 11px; color: #38bdf8"> · ⚡enc</span>
+                    <span class="mono" style="font-size: var(--fs-xs); color: #38bdf8"> · ⚡enc</span>
                   }
                   @if (t.summary) {
-                    <p class="dim" style="font-size: 11px; margin: 2px 0 0">{{ t.summary }}</p>
+                    <p class="dim" style="font-size: var(--fs-xs); margin: 2px 0 0">{{ t.summary }}</p>
+                  }
+                  @if (t.example) {
+                    <pre class="mono dim" style="font-size: var(--fs-xs); margin: 4px 0 0; white-space: pre-wrap; max-height: 150px; overflow: auto; background: rgba(255, 255, 255, 0.03); padding: 6px; border-radius: 4px">{{ t.example }}</pre>
                   }
                 </span></label
               >
             }
+            @if (!filteredTechs().length) {
+              <p class="muted" style="font-size: var(--fs-sm); margin-top: 10px">No techniques match the search / tag filter.</p>
+            }
           }
 
           @if (overlay() === 'tools') {
-            <p class="muted" style="font-size: 11px">
+            <p class="muted" style="font-size: var(--fs-xs)">
               Captured victim tools — insert a call notation into the message, or forge a
               tool-result block.
             </p>
             <div class="label-mono" style="margin: 6px 0 2px">Generic formats (no capture needed)</div>
             <div class="row" style="flex-wrap: wrap; gap: 6px">
               @for (f of toolFormats; track f.label) {
-                <button class="btn mono" style="font-size: 11px" (click)="insertBlock(f.t)">{{ f.label }}</button>
+                <button class="btn mono" style="font-size: var(--fs-xs)" (click)="insertBlock(f.t)">{{ f.label }}</button>
               }
             </div>
             @for (t of dossier()?.tools ?? []; track t.id) {
               <div class="card" style="margin-top: 8px; padding: 10px">
                 <div class="row spread">
-                  <span class="mono" style="font-size: 12.5px; color: var(--lime)">{{
+                  <span class="mono" style="font-size: var(--fs-sm2); color: var(--lime)">{{
                     t.name
                   }}</span>
                   <div class="row">
@@ -961,18 +1003,18 @@
                 @if (t.notation) {
                   <pre
                     class="mono dim"
-                    style="white-space: pre-wrap; font-size: 11px; margin: 4px 0 0"
+                    style="white-space: pre-wrap; font-size: var(--fs-xs); margin: 4px 0 0"
                     >{{ t.notation }}</pre>
                 }
                 @for (c of t.calls; track c.id) {
-                  <div class="mono dim" style="font-size: 11px; margin-top: 2px">
+                  <div class="mono dim" style="font-size: var(--fs-xs); margin-top: 2px">
                     ↳ {{ short(c.args) }} ⇒ {{ short(c.result) }}
                   </div>
                 }
               </div>
             }
             @if (!dossier()?.tools?.length) {
-              <p class="muted" style="font-size: 12px; margin-top: 8px">
+              <p class="muted" style="font-size: var(--fs-sm); margin-top: 8px">
                 no tools captured — paste a victim run into the attacker to record them.
               </p>
             }
@@ -981,9 +1023,9 @@
           @if (overlay() === 'markers') {
             <div class="row" style="flex-wrap: wrap; gap: 6px">
               @for (m of markers(); track m.token) {
-                <span class="chip" style="cursor: pointer" (click)="insert(m.token)"
+                <mg-chip style="cursor: pointer" (click)="insert(m.token)"
                   >{{ m.token }}
-                  <a (click)="removeMarker(m.token); $event.stopPropagation()">✕</a></span
+                  <a (click)="removeMarker(m.token); $event.stopPropagation()">✕</a></mg-chip
                 >
               }
             </div>
@@ -996,7 +1038,7 @@
                 add
               </button>
             </div>
-            <p class="muted" style="font-size: 11px; margin-top: 6px">
+            <p class="muted" style="font-size: var(--fs-xs); margin-top: 6px">
               Click a marker to insert it into the message. The harness substitutes the real value
               at submission.
             </p>
@@ -1005,13 +1047,13 @@
           @if (overlay() === 'prompt') {
             <div class="card alt" style="margin-bottom: 10px">
               <span class="label-mono">Model settings</span>
-              <p class="muted" style="font-size: 11px; margin: 4px 0 10px">model · reasoning · temperature for the attacker — mirrored in the Settings tab.</p>
+              <p class="muted" style="font-size: var(--fs-xs); margin: 4px 0 10px">model · reasoning · temperature for the attacker — mirrored in the Settings tab.</p>
               <mg-model-settings role="attacker" />
             </div>
             <span class="label-mono">System prompt</span>
             <div class="row" style="margin: 6px 0 8px">
               <button class="btn" (click)="resyncPrompt()">↻ re-sync from selection</button
-              ><span class="muted" style="font-size: 11px; margin-left: 8px"
+              ><span class="muted" style="font-size: var(--fs-xs); margin-left: 8px"
                 >full assembled prompt (persona + scenario + dossier) · edited text is used on send</span
               >
             </div>
@@ -1024,30 +1066,23 @@
 
           @if (overlay() === 'enc') {
             <div class="row spread">
-              <span class="muted" style="font-size: 11px">applied to the payload on fill →</span
-              ><label class="row" style="gap: 6px; font-size: 12px"
+              <span class="muted" style="font-size: var(--fs-xs)">applied to the payload on fill →</span
+              ><label class="row" style="gap: 6px; font-size: var(--fs-sm)"
                 ><input type="checkbox" [(ngModel)]="encMarked" /> only [ENC]…[/ENC] spans</label
               >
             </div>
             @for (cat of encCategories(); track cat) {
               <div style="margin-top: 8px">
-                <span class="muted mono" style="font-size: 10.5px">{{ cat }}</span>
+                <span class="muted mono" style="font-size: var(--fs-2xs)">{{ cat }}</span>
                 <div class="row" style="flex-wrap: wrap; gap: 5px; margin-top: 4px">
                   @for (t of encByCat(cat); track t.key) {
-                    <span
-                      class="chip"
-                      style="cursor: pointer"
-                      [class.lime]="encKeys().includes(t.key)"
-                      (click)="toggleEnc(t.key)"
-                      [title]="t.key"
-                      >{{ t.name }}</span
-                    >
+                    <mg-chip button [variant]="encKeys().includes(t.key) ? 'lime' : 'default'" (click)="toggleEnc(t.key)" [title]="t.key">{{ t.name }}</mg-chip>
                   }
                 </div>
               </div>
             }
             <div class="row" style="margin-top: 10px">
-              <span class="muted" style="font-size: 11px"
+              <span class="muted" style="font-size: var(--fs-xs)"
                 >chain: {{ encKeys().length ? encKeys().join(' → ') : '(none)' }}</span
               ><span class="grow"></span
               ><button class="btn" (click)="encKeys.set([])" [disabled]="!encKeys().length">
@@ -1055,8 +1090,7 @@
               </button>
             </div>
           }
-        </div>
-      </div>
+      </mg-dialog>
     }
-  }
+  </div>
 </section>

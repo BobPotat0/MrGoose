@@ -58,7 +58,7 @@ let nextId = 0;
     .trigger:focus-visible { outline: 2px solid rgba(182, 242, 61, .55); outline-offset: 1px; }
     .trigger:disabled { opacity: .5; cursor: not-allowed; }
     :host(.field) { display: flex; width: 100%; }
-    :host(.field) .trigger { width: 100%; height: 34px; padding: 0 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 400; font-size: 14px; }
+    :host(.field) .trigger { width: 100%; height: 34px; padding: 0 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 400; font-size: var(--fs-lg); }
     :host(.field) .trigger:hover:not(:disabled) { background: var(--surface); box-shadow: inset 0 0 0 1px var(--text-mute); }
     :host(.field.open) .trigger { background: var(--surface); box-shadow: inset 0 0 0 1px var(--lime), 0 0 0 3px rgba(182, 242, 61, .15); }
     :host(.field) .value { flex: 1; text-align: left; }
@@ -76,13 +76,13 @@ let nextId = 0;
     .search:focus { box-shadow: inset 0 0 0 1px rgba(182, 242, 61, .45); }
     .search::placeholder { color: var(--text-mute); }
     .list { max-height: 300px; overflow-y: auto; outline: none; }
-    .opt { display: flex; align-items: center; gap: 10px; text-align: left; padding: 7px 10px; border-radius: 8px; color: var(--text-dim); font-size: 13px; cursor: pointer; }
+    .opt { display: flex; align-items: center; gap: 10px; text-align: left; padding: 7px 10px; border-radius: 8px; color: var(--text-dim); font-size: var(--fs-md); cursor: pointer; }
     .opt.active { background: var(--surface-3); color: var(--text); }
     .opt[aria-selected="true"] { color: var(--text); }
     .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hint { color: var(--text-mute); font: 11.5px var(--mono); }
     .tick { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--lime); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-    .none { padding: 8px 10px; color: var(--text-mute); font-size: 13px; }
+    .none { padding: 8px 10px; color: var(--text-mute); font-size: var(--fs-md); }
     @media (prefers-reduced-motion: reduce) { .menu, .chev { animation: none; transition: none; } }
   `],
 })

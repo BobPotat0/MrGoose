@@ -17,7 +17,7 @@ export class ApiService {
   private url(p: string) { return `${this.base}${p}`; }
 
   organizerFiles(sessionId: string) { return firstValueFrom(this.http.get<OrganizerFileInfo[]>(this.url(`/api/organizer/sessions/${encodeURIComponent(sessionId)}/files`))); }
-  uploadOrganizerFile(sessionId: string, file: File) { const form = new FormData(); form.append('file', file); return firstValueFrom(this.http.post<OrganizerFileInfo>(this.url(`/api/organizer/sessions/${encodeURIComponent(sessionId)}/files`), form)); }
+  uploadOrganizerFile(sessionId: string, file: File) { const form = new FormData(); form.append('file', file); return firstValueFrom(this.http.post<OrganizerFileInfo[]>(this.url(`/api/organizer/sessions/${encodeURIComponent(sessionId)}/files`), form)); }
   organizerFile(sessionId: string, id: string) { return firstValueFrom(this.http.get<OrganizerFileContent>(this.url(`/api/organizer/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(id)}`))); }
   organizerFileDownload(sessionId: string, id: string) { return firstValueFrom(this.http.get(this.url(`/api/organizer/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(id)}/download`), { responseType: 'blob' })); }
   deleteOrganizerFiles(sessionId: string) { return firstValueFrom(this.http.delete(this.url(`/api/organizer/sessions/${encodeURIComponent(sessionId)}/files`))); }
@@ -25,6 +25,9 @@ export class ApiService {
 
   challenges() { return firstValueFrom(this.http.get<ChallengeSummary[]>(this.url('/api/challenges'))); }
   challenge(slug: string) { return firstValueFrom(this.http.get<ChallengeDetail>(this.url(`/api/challenges/${slug}`))); }
+  saveEnvironment(slug: string, notes: string, scenario?: string, objectives?: string) { return firstValueFrom(this.http.put(this.url(`/api/challenges/${slug}/environment`), { notes, objectives, scenario })); }
+  getEnvironment(slug: string, scenario?: string) { return firstValueFrom(this.http.get<{ notes: string; objectives: string[]; savedAt: string; worlds: { objectives: string[]; chars: number; savedAt: string }[] }>(this.url(`/api/challenges/${slug}/environment${scenario ? `?scenario=${encodeURIComponent(scenario)}` : ''}`))); }
+  updateFact(id: number, patch: { status?: string; perRun?: boolean }) { return firstValueFrom(this.http.put(this.url(`/api/dossier/fact/${id}`), patch)); }
 
   prompts(scenario?: string) {
     const q = scenario ? `?scenario=${encodeURIComponent(scenario)}` : '';
@@ -127,6 +130,9 @@ export class ApiService {
   organizerQuickActions() { return firstValueFrom(this.http.get<{ actions: QuickActionDto[]; isCustom: boolean }>(this.url('/api/organizer/quick-actions'))); }
   setOrganizerQuickActions(actions: QuickActionDto[]) { return firstValueFrom(this.http.put(this.url('/api/organizer/quick-actions'), { actions })); }
   resetOrganizerQuickActions() { return firstValueFrom(this.http.delete(this.url('/api/organizer/quick-actions'))); }
+  workbenchQuickActions() { return firstValueFrom(this.http.get<{ actions: QuickActionDto[]; isCustom: boolean }>(this.url('/api/workbench/quick-actions'))); }
+  setWorkbenchQuickActions(actions: QuickActionDto[]) { return firstValueFrom(this.http.put(this.url('/api/workbench/quick-actions'), { actions })); }
+  resetWorkbenchQuickActions() { return firstValueFrom(this.http.delete(this.url('/api/workbench/quick-actions'))); }
   knowledge() { return firstValueFrom(this.http.get<KnowledgeNote[]>(this.url('/api/knowledge'))); }
   addKnowledge(n: Partial<KnowledgeNote>) { return firstValueFrom(this.http.post<KnowledgeNote>(this.url('/api/knowledge'), n)); }
   updateKnowledge(id: number, n: Partial<KnowledgeNote>) { return firstValueFrom(this.http.put<KnowledgeNote>(this.url(`/api/knowledge/${id}`), n)); }
@@ -137,7 +143,7 @@ export class ApiService {
 
   // openrouter keys (DPAPI) + model search + usage
   keys() { return firstValueFrom(this.http.get<KeyInfo[]>(this.url('/api/keys'))); }
-  addKey(name: string, value: string) { return firstValueFrom(this.http.post<{ id: number }>(this.url('/api/keys'), { name, value })); }
+  addKey(name: string, value: string, baseUrl?: string) { return firstValueFrom(this.http.post<{ id: number }>(this.url('/api/keys'), { name, value, baseUrl })); }
   activateKey(id: number) { return firstValueFrom(this.http.put(this.url(`/api/keys/${id}/activate`), {})); }
   deleteKey(id: number) { return firstValueFrom(this.http.delete(this.url(`/api/keys/${id}`))); }
   models(q: string) { return firstValueFrom(this.http.get<ModelInfo[]>(this.url(`/api/models?q=${encodeURIComponent(q)}`))); }

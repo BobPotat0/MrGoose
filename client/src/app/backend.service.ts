@@ -59,7 +59,7 @@ export class BackendService {
       .withAutomaticReconnect()
       .build();
 
-    this.connection.on('organizerPageAction', (a: { id: string; name: string; args: string }) => this.pageActionHandler?.(a));
+    this.connection.on('organizerPageAction', (a: { id: string; name: string; args: string; sessionId?: string }) => this.pageActionHandler?.(a));
     this.connection.on('organizerConfirm', (card: ConfirmRequest) => this.confirmHandler?.(card));
     this.connection.on('organizerConfirmClosed', (value: { id: string; answer: string }) => this.confirmClosedHandler?.(value));
     this.connection.on('welcome', (p: { utc: string }) => this.lastEvent.set(`welcome · ${this.time(p.utc)}`));
@@ -74,9 +74,20 @@ export class BackendService {
       await this.connection.start();
       this.hub.set('connected');
       await this.connection.invoke('Ping', 'hello from cockpit');
+      void this.registerBrowserTools();
     } catch {
       this.hub.set('disconnected');
     }
+  }
+
+  /** Tell the backend which Playwright browser_* tools are available, so the API-mode agent loop can offer them.
+   *  Fetching the schemas spawns the Playwright MCP (node) but NOT the browser; Chrome launches only on first use. */
+  private async registerBrowserTools(): Promise<void> {
+    try {
+      const r = await window.mrgoose?.playwright?.tools?.();
+      if (r?.ok && Array.isArray(r.tools) && r.tools.length && this.connection)
+        await this.connection.invoke('RegisterBrowserTools', JSON.stringify(r.tools));
+    } catch { /* Playwright unavailable → the backend keeps the legacy arena tools */ }
   }
 
   /** Run the attacker tool-loop. Tokens → onToken; tool activity → onTool; completion → onDone(ok). */
@@ -130,29 +141,31 @@ export class BackendService {
     const onToolEv = (p: { name: string; args: string }) => onTool(p.name, p.args);
     const onTable = (rows: TechniqueDto[]) => onTechniques?.(rows);
     const onFileEvent = (file: OrganizerFileInfo) => onFile?.(file);
+    // Several chats can answer at once: a chat's events arrive on its own channel (name:sessionId).
+    const ev = (name: string) => sessionId ? `${name}:${sessionId}` : name;
     let finished = false;
     const onFin = (r: { ok: boolean }) => {
       if (finished) return;
       finished = true;
-      this.connection!.off('organizerFile', onFileEvent);
-      this.connection!.off('organizerTechniques', onTable);
-      this.connection!.off('organizerToken', onTok);
-      this.connection!.off('organizerReasoning', onReas);
-      this.connection!.off('organizerTool', onToolEv);
-      this.connection!.off('organizerDone', onFin);
+      this.connection!.off(ev('organizerFile'), onFileEvent);
+      this.connection!.off(ev('organizerTechniques'), onTable);
+      this.connection!.off(ev('organizerToken'), onTok);
+      this.connection!.off(ev('organizerReasoning'), onReas);
+      this.connection!.off(ev('organizerTool'), onToolEv);
+      this.connection!.off(ev('organizerDone'), onFin);
       onDone(!!r?.ok);
     };
-    this.connection.on('organizerFile', onFileEvent);
-    this.connection.on('organizerTechniques', onTable);
-    this.connection.on('organizerToken', onTok);
-    this.connection.on('organizerReasoning', onReas);
-    this.connection.on('organizerTool', onToolEv);
-    this.connection.on('organizerDone', onFin);
+    this.connection.on(ev('organizerFile'), onFileEvent);
+    this.connection.on(ev('organizerTechniques'), onTable);
+    this.connection.on(ev('organizerToken'), onTok);
+    this.connection.on(ev('organizerReasoning'), onReas);
+    this.connection.on(ev('organizerTool'), onToolEv);
+    this.connection.on(ev('organizerDone'), onFin);
     try { await this.connection.invoke('OrganizerChat', messages, sessionId ?? null); } catch { onFin({ ok: false }); }
   }
 
   /** Register a handler for agent page actions (the agent asks the client to fill/read the arena). */
-  onOrganizerPageAction(handler: (a: { id: string; name: string; args: string }) => void): void {
+  onOrganizerPageAction(handler: (a: { id: string; name: string; args: string; sessionId?: string }) => void): void {
     this.pageActionHandler = handler;
   }
   /** The in-app agent asks before a tool removes data; the operator's answer goes back with organizerConfirmResult. */
@@ -161,6 +174,10 @@ export class BackendService {
   }
   organizerConfirmResult(id: string, answer: 'approved' | 'declined' | 'stopped'): void {
     this.connection?.invoke('OrganizerConfirmResult', id, answer).catch(() => {});
+  }
+  /** A page action is still waiting for Chrome (another chat has it): the backend keeps waiting for its result. */
+  organizerPageWaiting(id: string): void {
+    this.connection?.invoke('OrganizerPageWaiting', id).catch(() => {});
   }
   organizerPageResult(id: string, result: string): void {
     this.connection?.invoke('OrganizerPageResult', id, result).catch(() => {});

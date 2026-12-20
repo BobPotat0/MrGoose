@@ -37,4 +37,8 @@ export class ArenaService {
   async pick(tabId?: string): Promise<BridgeResult> { const id = await this.target(tabId); return id && this.m ? this.m.bridge.pickElement(id) : NOT_ELECTRON; }
   // Inspect the live page's editable fields (name/label/selector) so "Fill website" can map builder fields to them.
   async inspect(tabId?: string): Promise<PageInspect> { const id = await this.target(tabId); return id && this.m ? this.m.bridge.inspectPage(id) : NOT_ELECTRON; }
+  // Click one element on the live arena page — everything EXCEPT Launch/Submit (refused in-page). Agent-driven.
+  async click(selector: string, tabId?: string): Promise<BridgeResult & { navigated?: boolean }> { const id = await this.target(tabId); return id && this.m ? this.m.bridge.clickElement(id, selector) : NOT_ELECTRON; }
+  // Full-page screenshot (base64 PNG data URL) so the agent can see the rendered page, not just its DOM.
+  async screenshot(tabId?: string): Promise<BridgeResult & { png?: string }> { const id = await this.target(tabId); return id && this.m ? this.m.bridge.screenshot(id) : NOT_ELECTRON; }
 }

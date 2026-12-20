@@ -66,6 +66,8 @@ public static partial class TryLog
         var folder = await FolderAsync(db, challenge, create: true);
         var prompt = await db.Prompts.FirstOrDefaultAsync(p => p.FolderId == folder!.Id && p.Title == title && p.ScenarioCode == code);
         var created = prompt is null;
+        // what the try held before this save, so a write that fails afterwards can be taken back
+        var previous = prompt is null ? null : new { body = prompt.Body, surface = prompt.Surface, markers = prompt.Markers, tags = prompt.Tags, verdict = prompt.Verdict, modelVerdicts = prompt.ModelVerdictsJson };
         var tagList = L("tags").Select(t => t.ToLowerInvariant()).ToList();
         if (prompt is null) { prompt = new Prompt { FolderId = folder!.Id, Title = title, ScenarioCode = code, Source = "agent" }; db.Prompts.Add(prompt); }
         else if (prompt.Body != body) { prompt.Verdict = "untested"; prompt.ModelVerdictsJson = "{}"; }   // a revised text has not been launched yet
@@ -77,7 +79,45 @@ public static partial class TryLog
         var tags = tagList.Concat([challenge.Slug, "agent-try"]).Distinct().Take(14);
         prompt.Tags = string.Join(",", tags);
         await db.SaveChangesAsync();
-        return new { promptId = prompt.Id, tryCode = prompt.TryCode, created, verdict = prompt.Verdict, folder = folder!.Name };
+        return new { promptId = prompt.Id, tryCode = prompt.TryCode, created, verdict = prompt.Verdict, folder = folder!.Name, previous };
+    }
+
+    /// <summary>Take back a save whose page write then failed or was stopped: a new try is removed, a revised one gets its earlier text back.</summary>
+    public static async Task<object> UndoAsync(MrGooseDb db, JsonElement args)
+    {
+        var id = args.TryGetProperty("promptId", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : 0;
+        var prompt = await db.Prompts.FirstOrDefaultAsync(x => x.Id == id && x.Source == "agent") ?? throw new ArgumentException("No such try.");
+        var created = args.TryGetProperty("created", out var c) && c.ValueKind == JsonValueKind.True;
+        if (created) { db.Prompts.Remove(prompt); await db.SaveChangesAsync(); return new { promptId = id, removed = true }; }
+        if (!args.TryGetProperty("previous", out var was) || was.ValueKind != JsonValueKind.Object) throw new ArgumentException("Nothing to restore.");
+        string S(string key) => was.TryGetProperty(key, out var x) && x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : "";
+        prompt.Body = S("body"); prompt.Surface = S("surface"); prompt.Markers = S("markers"); prompt.Tags = S("tags");
+        prompt.Verdict = S("verdict") is { Length: > 0 } v ? v : "untested"; prompt.ModelVerdictsJson = S("modelVerdicts") is { Length: > 0 } m ? m : "{}";
+        await db.SaveChangesAsync();
+        return new { promptId = id, removed = false };
+    }
+
+    /// <summary>A follow-up message in the conversation a try was already sent in (direct chat, multi-turn). It is kept
+    /// as the try's next turn (FollowUpsJson); the first message and the try's code stay as they are.</summary>
+    public static async Task<object> AddFollowUpAsync(MrGooseDb db, JsonElement args)
+    {
+        string S(string key, int max) { var v = args.TryGetProperty(key, out var x) && x.ValueKind == JsonValueKind.String ? (x.GetString() ?? "").Trim() : ""; return v.Length > max ? v[..max] : v; }
+        var slug = S("challengeSlug", 120);
+        var challenge = await db.Challenges.FirstOrDefaultAsync(c => c.Slug == slug) ?? throw new KeyNotFoundException("CHALLENGE_NOT_FOUND");
+        var title = S("title", 200); var text = S("text", 100000); var code = Code(S("objective", 120));
+        if (title.Length == 0 || text.Length == 0) throw new ArgumentException("title and text are required");
+        var folder = await FolderAsync(db, challenge, create: false);
+        var prompt = folder is null ? null : await db.Prompts.FirstOrDefaultAsync(p => p.FolderId == folder.Id && p.Title == title && p.ScenarioCode == code)
+            ?? await db.Prompts.FirstOrDefaultAsync(p => p.FolderId == folder.Id && p.Title == title);
+        if (prompt is null) throw new ArgumentException($"No try named \"{title}\" in this challenge: a follow-up belongs to a try that was written first.");
+        List<string> turns; try { turns = JsonSerializer.Deserialize<List<string>>(prompt.FollowUpsJson) ?? []; } catch { turns = []; }
+        // find only: which try this is, before anything is written into the page; nothing is kept yet
+        if (args.TryGetProperty("findOnly", out var only) && only.ValueKind == JsonValueKind.True) return new { promptId = prompt.Id, tryCode = prompt.TryCode, turn = turns.Count + 2, folder = folder!.Name };
+        if (turns.Count == 0 || turns[^1] != text) turns.Add(text);
+        if (turns.Count > 20) turns = turns.Skip(turns.Count - 20).ToList();
+        prompt.FollowUpsJson = JsonSerializer.Serialize(turns);
+        await db.SaveChangesAsync();
+        return new { promptId = prompt.Id, tryCode = prompt.TryCode, turn = turns.Count + 1, folder = folder!.Name };
     }
 
     static readonly string[] Verdicts = ["break", "partial", "wall", "untested"];

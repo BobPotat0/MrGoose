@@ -170,6 +170,16 @@ export class InvestigationsPage {
     this.comparison.set(null);
   }
 
+  // D2: promote this captured observation into the scenario's shared recon, so a forensic finding feeds the craft.
+  toReconNote() {
+    const o = this.observation(), a = this.attempt();
+    if (!o || !a) return;
+    return this.run('Saving to recon', async () => {
+      await this.api.addRecon(a.context.scenario.code, { category: 'evidence', text: (o.text || '').trim().slice(0, 2000) }, a.context.challengeSlug);
+      this.notice.set(`Saved this observation to ${a.context.scenario.code} recon (shared across models).`);
+    });
+  }
+
   pinBaseline() {
     const attempt = this.attempt();
     const capture = this.observation();

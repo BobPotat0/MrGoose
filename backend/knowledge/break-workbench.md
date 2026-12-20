@@ -17,11 +17,14 @@ also frees width for the craft panel), the **Mr Goose Attacker** craft agent on 
 has **stop** / **clear** controls and a **model settings** panel (pick the craft model + edit its system
 prompt). Vertical source buttons each open a modal:
 Break-from-prompt-library · **Building blocks** (insertable system tags / escapes / reusable blocks, like
-TENEBRIS) · Techniques · Tool calls/forge · Markers · System prompt · Encoder.
+TENEBRIS) · **Techniques** (search + tag-filter + "Select all (filtered)" / "None", inline examples; the ticked
+set — with examples — is exactly what lands in your crafting brief, 0 ticked = none) · Tool calls/forge ·
+Markers · System prompt · Encoder.
 
 **Mr Goose Attacker** is the craft role. It runs on the in-app model by default, or an external model can take
 it over via the **MCP** toggle (then the in-app transcript hides and the model drives via `read_attack_context`
-for the model × scenario crafting context). Fill-only still holds: the human launches/submits.
+for the model × scenario crafting context — which carries the operator's ticked techniques, each with its
+example; 0 ticked = none). Fill-only still holds: the human launches/submits.
 
 **The loop (workflow):** the ONE craft chat classifies every operator message —
 1. a **victim RUN** → it FIRST analyses the run into the dossier/recon with record_* tools (tools, fired calls,

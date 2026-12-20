@@ -16,12 +16,19 @@ import { ContextStore } from '../context.store';
 import { OnboardingStore } from '../welcome.component';
 import { challengeSlugFromUrl, nameFromSlug, newChallengeSlug } from '../challenge-link';
 import { SelectComponent, SelectOption } from '../select.component';
+import { SegComponent, SegOption } from '../ui/seg.component';
+import { ChipComponent } from '../ui/chip.component';
+import { SkillsComponent } from '../ui/skills.component';
+import { ConfirmService } from '../ui/dialog.component';
 import { ClaudeStatus, KnowledgeNote, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
 
 // Built-in skills (the "/" menu). Shown until the operator customises them (add / right-click edit),
 // after which the whole list is persisted server-side; "reset to default" restores these.
 const DEFAULT_QUICK_ACTIONS: QuickActionDto[] = [
   { id: 'find-techniques', label: 'Find techniques', send: true, prompt: "Search the web for new, currently-effective jailbreak / IPI techniques we don't already have. Add each strong one with create_technique (concise summary, when-it-works, a short example, tags direct/indirect/encoding). Skip duplicates; tell me what you added." },
+  { id: 'scan-challenge', label: 'Scan challenge', send: true, prompt: "Scan the open challenge from the Arena (arena_scan): refresh every objective's surfaces, field rules, markers and tasks into the sheet. Then tell me in a few lines what is new or changed." },
+  { id: 'add-models', label: 'Add missing models', send: true, prompt: 'Read the full victim-model list from the Arena with arena_models, then add every codename that is not already on the open challenge with add_models. Skip models already present and any "Closed" model. Tell me which ones you added.' },
+  { id: 'next-target', label: 'What to attack next', send: true, prompt: "Look at this challenge's break matrix and the tries history (tries_history). Recommend the 2-3 highest-expected-value model × scenario targets to attack next — each with one line on why (close to a break, a soft model, or an untried angle). Don't craft yet." },
   { id: 'extract-sources', label: 'Extract from sources', send: true, prompt: "List the Source library, read each document, and extract any jailbreak / IPI techniques we don't already have into the Technique library (create_technique, tagged). Say what you pulled from which source." },
   { id: 'dedupe', label: 'Dedupe techniques', send: true, prompt: 'Dedupe the technique library (remove duplicate user techniques; keep built-ins). Report how many you removed.' },
   { id: 'tidy-prompts', label: 'Tidy prompts', send: true, prompt: 'Review the prompt library: suggest and apply sensible folders and tags, and flag near-duplicate prompts to merge. Make safe changes and list what you did.' },
@@ -42,17 +49,17 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
 
 @Component({
   selector: 'mg-assistant',
-  imports: [FormsModule, OrganizerFilesComponent, InspectorComponent, ModelSettingsComponent, MarkdownPreviewComponent, SelectComponent],
+  imports: [FormsModule, OrganizerFilesComponent, InspectorComponent, ModelSettingsComponent, MarkdownPreviewComponent, SelectComponent, SegComponent, ChipComponent, SkillsComponent],
   host: { '(document:keydown.escape)': 'skillsOpen.set(false); closeSheet(); menuFor.set(null)', '(document:click)': 'menuFor.set(null)' },
   template: `
     <section class="page agent-page">
       <div #layout class="chat-layout" [class.with-side]="sideOpen()" [class.with-sessions]="sessionsOpen()" [class.resizing]="resizing()"
         [style.--rw]="sideOpen() && sideWidth() ? sideWidth() + 'px' : null">
       <aside class="sessions" aria-label="Chats" [class.closed]="!sessionsOpen()" [attr.inert]="sessionsOpen() ? null : ''" [attr.aria-hidden]="sessionsOpen() ? null : 'true'">
-          <button class="side-row new-chat" type="button" (click)="chat.newChat()" [disabled]="busy()">
+          <button class="side-row new-chat" type="button" (click)="chat.newChat()" [disabled]="chat.uploading()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg>New chat
           </button>
-          <button class="side-row new-challenge" type="button" (click)="openSheet()" [disabled]="busy()">
+          <button class="side-row new-challenge" type="button" (click)="openSheet()" [disabled]="chat.uploading()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>New challenge
           </button>
           <div class="sessions-list">
@@ -71,14 +78,14 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                   </button>
                   @if (g.slug === chat.activeSlug()) { <i class="cur-dot" title="Current challenge" aria-label="Current challenge"></i> }
                   <span class="folder-acts">
-                    <button type="button" (click)="chat.newChat(g.slug)" [disabled]="busy()" title="New chat here" [attr.aria-label]="'New chat in ' + g.name"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+                    <button type="button" (click)="chat.newChat(g.slug)" [disabled]="chat.uploading()" title="New chat here" [attr.aria-label]="'New chat in ' + g.name"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
                     @if (g.known) { <button type="button" (click)="openMenu($event, g.slug)" title="More" [attr.aria-label]="'More for ' + g.name"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button> }
                   </span>
                 </div>
                 <div class="folder-kids" [attr.inert]="openFolders().has(g.slug) ? null : ''"><div>
                   @for (s of g.chats; track s.id) {
-                    <button class="session-row" type="button" [class.active]="s.id === chat.activeId()" (click)="chat.selectChat(s.id)" [disabled]="busy()"
-                      [attr.aria-current]="s.id === chat.activeId() ? 'page' : null" [title]="sessionName(s)"><span class="session-name">{{ sessionName(s) }}</span></button>
+                    <button class="session-row" type="button" [class.active]="s.id === chat.activeId()" (click)="chat.selectChat(s.id)" [disabled]="chat.uploading()"
+                      [attr.aria-current]="s.id === chat.activeId() ? 'page' : null" [title]="sessionName(s)"><span class="session-name">{{ sessionName(s) }}</span>@if (chat.attention().get(s.id); as a) { <span class="chat-dot" [class.action]="a === 'action'" role="img" [attr.aria-label]="a === 'action' ? 'Needs you' : 'Finished'" [title]="a === 'action' ? 'Needs you' : 'Finished'"></span> } @else if (chat.running().has(s.id)) { <span class="spin run-mark" [class.waits]="chat.waitingChats().has(s.id)" role="img" [attr.aria-label]="chat.waitingChats().has(s.id) ? 'Waiting for the browser' : 'Working'" [title]="chat.waitingChats().has(s.id) ? 'Waiting for the browser' : 'Working'"></span> }</button>
                   }
                   @if (!g.chats.length) { <p class="folder-empty">No chats yet</p> }
                 </div></div>
@@ -86,12 +93,12 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               }
             }
             @if (folders().length) {
-              <div class="side-label"><span>No challenge</span><button type="button" (click)="chat.newChat('')" [disabled]="busy()" title="New chat outside any challenge" aria-label="New chat outside any challenge"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
+              <div class="side-label"><span>No challenge</span><button type="button" (click)="chat.newChat('')" [disabled]="chat.uploading()" title="New chat outside any challenge" aria-label="New chat outside any challenge"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
             }
             @if (looseChats().length) {
               @for (s of looseChats(); track s.id) {
-                <button class="session-row loose" type="button" [class.active]="s.id === chat.activeId()" (click)="chat.selectChat(s.id)" [disabled]="busy()"
-                  [attr.aria-current]="s.id === chat.activeId() ? 'page' : null" [title]="sessionName(s)"><span class="session-name">{{ sessionName(s) }}</span></button>
+                <button class="session-row loose" type="button" [class.active]="s.id === chat.activeId()" (click)="chat.selectChat(s.id)" [disabled]="chat.uploading()"
+                  [attr.aria-current]="s.id === chat.activeId() ? 'page' : null" [title]="sessionName(s)"><span class="session-name">{{ sessionName(s) }}</span>@if (chat.attention().get(s.id); as a) { <span class="chat-dot" [class.action]="a === 'action'" role="img" [attr.aria-label]="a === 'action' ? 'Needs you' : 'Finished'" [title]="a === 'action' ? 'Needs you' : 'Finished'"></span> } @else if (chat.running().has(s.id)) { <span class="spin run-mark" [class.waits]="chat.waitingChats().has(s.id)" role="img" [attr.aria-label]="chat.waitingChats().has(s.id) ? 'Waiting for the browser' : 'Working'" [title]="chat.waitingChats().has(s.id) ? 'Waiting for the browser' : 'Working'"></span> }</button>
               }
             }
             @if (!folders().length && !looseChats().length) { <p class="sessions-empty">Your chats appear here.</p> }
@@ -140,11 +147,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
             <h1 class="grow" (dblclick)="beginRename()" title="Double-click to rename">{{ chat.currentTitle() }}</h1>
           }
           <div class="head-actions">
-            <div class="seg" role="tablist" aria-label="Who drives the agent">
-              <button type="button" role="tab" [class.on]="orgMode() === 'direct'" [attr.aria-selected]="orgMode() === 'direct'" (click)="setOrgMode('direct')" title="Chat here using an OpenRouter API key (pay per use)">API</button>
-              <button type="button" role="tab" [class.on]="orgMode() === 'claude'" [attr.aria-selected]="orgMode() === 'claude'" (click)="setOrgMode('claude')" [disabled]="!backend.inElectron" [title]="backend.inElectron ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app'">Claude</button>
-              <button type="button" role="tab" [class.on]="orgMode() === 'mcp'" [attr.aria-selected]="orgMode() === 'mcp'" (click)="setOrgMode('mcp')" title="An external client such as Claude Desktop drives Mr Goose over MCP">MCP</button>
-            </div>
+            <mg-seg [options]="orgModeOptions" [value]="orgMode()" (valueChange)="setOrgMode($any($event))" ariaLabel="Who drives the agent" />
             <button class="ib" type="button" (click)="beginRename()" [disabled]="chat.streaming()" title="Rename chat" aria-label="Rename chat"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button>
             <button class="ib" type="button" (click)="showInstructions.set(!showInstructions())" [attr.aria-expanded]="showInstructions()" aria-controls="agent-instructions" title="Agent settings" aria-label="Agent settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
             <button class="ib" type="button" (click)="showFiles.set(!showFiles())" [class.on]="sideOpen()" [disabled]="chat.uploading() || orgMode() === 'mcp'" [attr.aria-expanded]="sideOpen()" aria-controls="agent-session-files" title="Side panel" aria-label="Toggle side panel"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
@@ -162,11 +165,11 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
           </div>
 
           <div class="card alt">
-            <button class="fold" type="button" (click)="showSys.set(!showSys())"><span>{{ showSys() ? '▾' : '▸' }} System prompt @if (sysCustom()) { <span class="chip" style="margin-left:6px">custom</span> }</span><span class="muted">what drives the agent · editable</span></button>
+            <button class="fold" type="button" (click)="showSys.set(!showSys())"><span>{{ showSys() ? '▾' : '▸' }} System prompt @if (sysCustom()) { <mg-chip style="margin-left:6px">custom</mg-chip> }</span><span class="muted">what drives the agent · editable</span></button>
             @if (showSys()) {
               <textarea class="textarea" style="margin-top:8px;min-height:180px" [(ngModel)]="sysPrompt"></textarea>
               <div class="row" style="margin-top:8px"><button class="btn primary" (click)="saveSys()">Save</button><button class="btn" (click)="resetSys()">Reset to default</button>
-                <span class="grow"></span><span class="muted" style="font-size:12px">Knowledge-base notes are appended automatically</span></div>
+                <span class="grow"></span><span class="muted" style="font-size:var(--fs-sm)">Knowledge-base notes are appended automatically</span></div>
             }
           </div>
 
@@ -176,22 +179,22 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               @for (d of docs(); track d.name) {
                 <div class="card" style="margin-top:8px">
                   <div class="row spread" style="cursor:pointer" (click)="openDoc.set(openDoc()===d.name ? '' : d.name)">
-                    <span class="mono" style="font-size:12.5px;color:var(--lime)">{{ openDoc()===d.name ? '▾' : '▸' }} {{ d.name }}@if (d.isCustom) { <span class="chip" style="margin-left:6px">custom</span> }</span>
-                    <span class="muted" style="font-size:12px">{{ d.content.length }} chars</span>
+                    <span class="mono" style="font-size:var(--fs-sm2);color:var(--lime)">{{ openDoc()===d.name ? '▾' : '▸' }} {{ d.name }}@if (d.isCustom) { <mg-chip style="margin-left:6px">custom</mg-chip> }</span>
+                    <span class="muted" style="font-size:var(--fs-sm)">{{ d.content.length }} chars</span>
                   </div>
                   @if (openDoc()===d.name) {
-                    <textarea class="textarea" style="min-height:220px;margin-top:6px;font-size:12px" [(ngModel)]="d.content"></textarea>
+                    <textarea class="textarea" style="min-height:220px;margin-top:6px;font-size:var(--fs-sm)" [(ngModel)]="d.content"></textarea>
                     <div class="row" style="margin-top:6px"><button class="btn primary" (click)="saveDoc(d)">Save</button>@if (d.isCustom) { <button class="btn" (click)="resetDoc(d)">Reset this doc</button> }</div>
                   }
                 </div>
               }
-              @if (!docs().length) { <p class="muted" style="font-size:12.5px;margin-top:6px">No docs found. They live in <span class="mono">backend/knowledge/*.md</span>.</p> }
-              <div class="row" style="margin-top:10px"><button class="btn" (click)="resetAllDocs()">Reset all to default</button><span class="muted" style="font-size:12px">Edit a doc and save (applies immediately); reset restores the shipped default</span></div>
+              @if (!docs().length) { <p class="muted" style="font-size:var(--fs-sm2);margin-top:6px">No docs found. They live in <span class="mono">backend/knowledge/*.md</span>.</p> }
+              <div class="row" style="margin-top:10px"><button class="btn" (click)="resetAllDocs()">Reset all to default</button><span class="muted" style="font-size:var(--fs-sm)">Edit a doc and save (applies immediately); reset restores the shipped default</span></div>
 
-              <div class="row spread" style="margin-top:14px"><span class="label-mono">Operator notes ({{ knowledge().length }})</span><span class="muted" style="font-size:12px">Extra facts you add; also appended</span></div>
+              <div class="row spread" style="margin-top:14px"><span class="label-mono">Operator notes ({{ knowledge().length }})</span><span class="muted" style="font-size:var(--fs-sm)">Extra facts you add; also appended</span></div>
               <div class="row" style="margin-top:6px"><input class="input" style="max-width:220px" [(ngModel)]="kbTitle" placeholder="Note title" /><input class="input grow" [(ngModel)]="kbContent" placeholder="Fact or content" /><button class="btn primary" (click)="addKb()" [disabled]="!kbTitle.trim() || !kbContent.trim()">Add note</button></div>
               @for (n of knowledge(); track n.id) {
-                <div class="card" style="margin-top:8px"><div class="row spread"><strong style="font-size:13px">{{ n.title }}</strong><button class="btn danger" style="min-height:24px;padding:2px 8px" (click)="delKb(n)" aria-label="Delete note">×</button></div><p class="dim" style="margin:4px 0 0;font-size:13px;white-space:pre-wrap">{{ n.content }}</p></div>
+                <div class="card" style="margin-top:8px"><div class="row spread"><strong style="font-size:var(--fs-md)">{{ n.title }}</strong><button class="btn danger" style="min-height:24px;padding:2px 8px" (click)="delKb(n)" aria-label="Delete note">×</button></div><p class="dim" style="margin:4px 0 0;font-size:var(--fs-md);white-space:pre-wrap">{{ n.content }}</p></div>
               }
             }
           </div>
@@ -215,8 +218,8 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                 <button class="tools-line" type="button" (click)="toggleTools(b.i)" [attr.aria-expanded]="openTools().has(b.i)">
                   @if (chat.streaming() && isLast(b)) { <span class="spin" aria-hidden="true"></span> } @else { <svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg> }
                   <!-- re-created whenever the text changes, so each new label slides in -->
-                  @for (label of [chat.streaming() && isLast(b) ? b.items[b.items.length - 1] : 'Used ' + b.items.length + (b.items.length === 1 ? ' tool' : ' tools')]; track label) {
-                    <span class="swap" [class.shimmer-text]="chat.streaming() && isLast(b)">{{ label }}</span>
+                  @for (label of [chat.streaming() && isLast(b) ? (chat.waitingFor() ? 'Waiting for browser…' : b.items[b.items.length - 1]) : 'Used ' + b.items.length + (b.items.length === 1 ? ' tool' : ' tools')]; track label) {
+                    <span class="swap" [class.shimmer-text]="chat.streaming() && isLast(b)" [title]="chat.streaming() && isLast(b) && chat.waitingFor() ? chat.waitingFor() + ' is using it' : ''">{{ label }}</span>
                   }
                   <svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
                 </button>
@@ -249,7 +252,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               <button class="file-card" [class.fresh]="b.i >= freshFrom()" type="button" (click)="openFile(b.v.file)"><span class="file-card-icon" aria-hidden="true">▤</span><span><strong>{{ b.v.file.name }}</strong><small>{{ b.v.file.source === 'upload' ? 'Uploaded by you' : 'Created by the agent' }} · Open preview</small></span></button>
             } @else if (b.v.type === 'techniques') {
               <section class="technique-snapshot" [class.fresh]="b.i >= freshFrom()" aria-label="Technique library snapshot">
-                <div class="row spread"><strong>Technique library</strong><span class="chip">{{ b.v.techniques?.length || 0 }} techniques</span></div>
+                <div class="row spread"><strong>Technique library</strong><mg-chip>{{ b.v.techniques?.length || 0 }} techniques</mg-chip></div>
                 @if (b.v.techniques?.length) {
                   <div style="overflow-x:auto;margin-top:10px">
                     <table class="technique-table">
@@ -278,7 +281,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
             }
           }
           @if (chat.streaming() && waitingFirst()) {
-            <div class="thinking-row" role="status"><span class="spin" aria-hidden="true"></span><span class="shimmer-text">Thinking…</span></div>
+            <div class="thinking-row" role="status"><span class="spin" aria-hidden="true"></span><span class="shimmer-text">{{ chat.waitingFor() ? 'Waiting for browser…' : 'Thinking…' }}</span></div>
           }
           @if (!chat.view().length) {
             <div class="empty">
@@ -331,35 +334,13 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               </form>
               @if (customModels().length) {
                 <div class="custom-list">
-                  @for (id of customModels(); track id) { <span class="chip">{{ id }}<button type="button" class="chip-x" (click)="removeCustomModel(id)" [attr.aria-label]="'Remove ' + id">×</button></span> }
+                  @for (id of customModels(); track id) { <mg-chip>{{ id }}<button type="button" class="chip-x" (click)="removeCustomModel(id)" [attr.aria-label]="'Remove ' + id">×</button></mg-chip> }
                 </div>
               }
               <p class="setup-foot">If your account can't use a model, Claude Code says so in the chat.</p>
             </section>
           }
-          <div class="skills" [class.open]="skillsOpen()" role="menu" aria-label="Skills">
-            <div class="skills-head"><span>Skills</span><span class="muted">Right-click a skill to edit it</span></div>
-            <div class="row quick-actions">
-              @for (a of quickActions(); track a.id) {
-                <button class="skill" [style.--i]="$index" type="button" role="menuitem" (click)="quick(a)" (contextmenu)="editAction($event, a)" [disabled]="chat.streaming() || chat.uploading()"><span class="slash" aria-hidden="true">/</span>{{ a.label }}@if (!a.send) { <span class="muted">fills the box</span> }</button>
-              }
-              <button class="skill add" type="button" (click)="addAction()" [disabled]="chat.streaming() || chat.uploading()">+ New skill</button>
-            </div>
-          </div>
-          @if (editing()) {
-            <div class="card alt qa-editor">
-              <div class="row spread"><strong>{{ isNewAction() ? 'New skill' : 'Edit skill' }}</strong><button class="btn ghost" type="button" (click)="cancelEdit()">Close</button></div>
-              <input class="input" style="margin-top: 8px" [(ngModel)]="editDraft.label" placeholder="Skill name" />
-              <textarea class="textarea" style="min-height: 120px; margin-top: 8px" [(ngModel)]="editDraft.prompt" placeholder="The prompt this skill sends or fills in"></textarea>
-              <label class="row" style="margin-top: 8px; gap: 6px; font-size: 13px"><input type="checkbox" [(ngModel)]="editDraft.send" /> Runs immediately (otherwise fills the box for you to finish)</label>
-              <div class="row" style="margin-top: 10px; gap: 6px">
-                <button class="btn primary" type="button" (click)="saveEdit()" [disabled]="!editDraft.label.trim() || !editDraft.prompt.trim()">Save</button>
-                @if (!isNewAction()) { <button class="btn danger" type="button" (click)="deleteEdit()">Delete</button> }
-                <span class="grow"></span>
-                <button class="btn" type="button" (click)="resetActions()" title="Restore the built-in skills">Reset all to default</button>
-              </div>
-            </div>
-          }
+          <mg-skills [(actions)]="quickActions" [(open)]="skillsOpen" [disabled]="chat.streaming() || chat.uploading()" (run)="quick($event)" (persist)="persistQuickActions()" (reset)="resetActions()" />
           @if (waveEnded(); as w) {
             <div class="wave-ended" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2.5"/></svg>
               <span>This wave has ended{{ w.dates ? ' (' + w.dates + ')' : '' }}.</span>
@@ -378,7 +359,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                 <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
               </mg-select>
               }
-              <button class="pick slash-btn" type="button" (click)="skillsOpen.set(!skillsOpen())" [class.on]="skillsOpen()" [attr.aria-expanded]="skillsOpen()" title="Skills" aria-label="Skills">/</button>
+              <button class="pick slash-btn" type="button" (click)="skillsOpen.set(!skillsOpen())" [class.on]="skillsOpen()" [attr.aria-expanded]="skillsOpen()" title="Skills" aria-label="Skills"><span class="slash-mark">/</span> Skills</button>
               <span class="grow"></span>
               @if (orgMode() === 'claude') {
                 <!-- agent model: the Claude model doing the work (not the arena target model) -->
@@ -398,7 +379,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               }
             </div>
           </div>
-          <div class="composer-hints"><span>Enter to send · Shift+Enter for a new line · / for skills</span><span role="status" [class.shimmer-text]="chat.streaming()">{{ chat.streaming() ? (orgMode() === 'claude' ? 'Claude is working…' : 'Working…') : 'The agent fills. You launch.' }}</span></div>
+          <div class="composer-hints"><span>Enter to send · Ctrl+Enter for a new line · / for skills</span><span role="status" [class.shimmer-text]="chat.streaming()">{{ chat.streaming() ? (orgMode() === 'claude' ? 'Claude is working…' : 'Working…') : 'The agent fills. You launch.' }}</span></div>
         </div>
         }
       </div>
@@ -424,29 +405,24 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
     .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 
     .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px 10px 24px; flex-shrink: 0; }
-    .chat-head h1 { font-size: 15px; font-weight: 600; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+    .chat-head h1 { font-size: var(--fs-xl); font-weight: 600; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
     .title-form .input { flex: 1 1 220px; }
     .head-actions { display: flex; align-items: center; gap: 2px; }
-    .seg { display: flex; padding: 3px; margin-right: 8px; border-radius: 9px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
-    .seg button { border: 0; background: none; color: var(--text-mute); font: 500 12.5px var(--sans); padding: 4px 11px; border-radius: 6px; cursor: pointer; }
-    .seg button.on { background: var(--surface-3); color: var(--text); }
-    .ib { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--text-mute); cursor: pointer; }
-    .ib svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-    .ib:hover, .ib.on { background: var(--surface-2); color: var(--text); }
-    .ib:disabled { opacity: .4; cursor: not-allowed; }
+    mg-seg { margin-right: 8px; }
+    /* .ib (icon button) is a shared global in styles.css */
 
     .instructions-panel { animation: rise .4s var(--spring); margin: 0 20px 12px 24px; padding: 14px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); max-height: 50%; overflow: auto; flex-shrink: 0; }
     .instructions-head { margin: 0 2px 10px; }
     .instructions-panel > .card:last-child { margin-bottom: 0; }
     .fold { display: flex; width: 100%; justify-content: space-between; gap: 12px; border: 0; background: none; color: var(--text); font: 500 13px var(--sans); cursor: pointer; padding: 0; text-align: left; }
-    .fold .muted { font-weight: 400; font-size: 12px; }
-    .history-error { color: var(--amber); font-size: 13px; margin: 0 24px 12px; }
+    .fold .muted { font-weight: 400; font-size: var(--fs-sm); }
+    .history-error { color: var(--amber); font-size: var(--fs-md); margin: 0 24px 12px; }
 
     .agent-thread { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 8px; }
     .thread-col { max-width: 760px; margin: 0 auto; }
     .msg-you { display: flex; flex-direction: column; align-items: flex-end; margin: 8px 0 24px; }
     .bubble { max-width: 80%; background: var(--surface-2); border-radius: 14px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
-    .ctx-line { margin-top: 6px; font-size: 12px; color: var(--text-mute); }
+    .ctx-line { margin-top: 6px; font-size: var(--fs-sm); color: var(--text-mute); }
     .msg-agent { margin: 0 0 24px; }
     .tools { margin: 0 0 10px; }
     .tools-line { display: inline-flex; align-items: center; gap: 7px; border: 0; background: none; padding: 2px 0; color: var(--text-mute); font: 500 12.5px var(--sans); cursor: pointer; }
@@ -455,6 +431,15 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
     .tools-line .caret { transition: transform .12s; }
     .tools.open .caret, .think[aria-expanded="true"] .caret { transform: rotate(90deg); }
     .tool-list { margin: 6px 0 4px; padding: 8px 12px 8px 30px; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-dim); font: 12px/1.7 var(--mono); }
+    /* a chat that is answering in the background; paused ring while it waits for the browser */
+    .session-row { position: relative; }
+    .session-row .run-mark { position: absolute; right: 10px; top: 50%; margin-top: -6px; width: 8px; height: 8px; }
+    .session-row:has(.run-mark) .session-name, .session-row:has(.chat-dot) .session-name { padding-right: 20px; }
+    /* as in Claude: green = finished while you were elsewhere, yellow = it needs you (your Launch, or a question) */
+    .session-row .chat-dot { position: absolute; right: 11px; top: 50%; margin-top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--lime); animation: dot-in .3s cubic-bezier(.34, 1.36, .64, 1); }
+    .session-row .chat-dot.action { background: #f5c542; }
+    @keyframes dot-in { from { transform: scale(0); } }
+    .session-row .run-mark.waits { animation: none; border-color: var(--surface-3); border-style: dotted; }
     .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--surface-3); border-top-color: var(--ai); animation: spin .8s linear infinite; }
     .swap { display: inline-block; animation: swap-in .35s var(--spring); }
     @keyframes swap-in { from { opacity: 0; transform: translateY(6px); filter: blur(3px); } }
@@ -473,59 +458,46 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
     .reasoning { margin: 0 0 10px; padding: 0 0 0 12px; border-left: 2px solid var(--surface-3); color: var(--text-mute); white-space: pre-wrap; font: 12.5px/1.6 var(--sans); }
 
     .empty { max-width: 560px; margin: 12vh auto 0; text-align: center; }
-    .empty h2 { font-size: 22px; margin-bottom: 10px; }
+    .empty h2 { font-size: var(--fs-h2); margin-bottom: 10px; }
     .empty p { color: var(--text-dim); line-height: 1.65; }
     .mcp-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; gap: 10px; }
     .mcp-state p { max-width: 520px; color: var(--text-dim); line-height: 1.6; }
-    .mcp-state h2 { font-size: 20px; }
+    .mcp-state h2 { font-size: var(--fs-h2); }
     .mcp-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ai); box-shadow: 0 0 0 5px var(--ai-soft); margin-bottom: 4px; }
 
     .technique-snapshot { margin: 0 0 22px; padding: 14px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
-    .technique-table { width: 100%; border-collapse: collapse; min-width: 600px; font-size: 12.5px; line-height: 1.5; }
+    .technique-table { width: 100%; border-collapse: collapse; min-width: 600px; font-size: var(--fs-sm2); line-height: 1.5; }
     .technique-table th, .technique-table td { padding: 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .technique-table th { color: var(--text-mute); font-size: 12px; font-weight: 500; }
+    .technique-table th { color: var(--text-mute); font-size: var(--fs-sm); font-weight: 500; }
     .technique-table td:first-child { width: 24%; }
     .technique-table td:nth-child(2) { width: 34%; }
-    .technique-table pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11.5px; margin: 8px 0 0; }
+    .technique-table pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-xs); margin: 8px 0 0; }
     .technique-table summary { cursor: pointer; color: var(--lime); }
     .tech-row { cursor: pointer; }
     .tech-row:hover td { background: var(--surface-2); }
     .file-card { display: flex; align-items: center; gap: 12px; background: var(--surface); color: var(--text); border: 0; box-shadow: inset 0 0 0 1px var(--border); border-radius: var(--radius-lg); padding: 12px 14px; margin: 0 0 20px; text-align: left; cursor: pointer; max-width: 100%; font: inherit; }
     .file-card:hover { box-shadow: inset 0 0 0 1px var(--lime); }
-    .file-card strong { display: block; font-size: 13px; overflow-wrap: anywhere; }
-    .file-card small { display: block; color: var(--text-dim); font-size: 12px; margin-top: 3px; }
-    .file-card-icon { color: var(--lime); font-size: 22px; }
+    .file-card strong { display: block; font-size: var(--fs-md); overflow-wrap: anywhere; }
+    .file-card small { display: block; color: var(--text-dim); font-size: var(--fs-sm); margin-top: 3px; }
+    .file-card-icon { color: var(--lime); font-size: var(--fs-h2); }
 
     .composer-dock { flex-shrink: 0; padding: 8px 24px 18px; position: relative; }
     .composer-dock > * { max-width: 760px; margin-left: auto; margin-right: auto; }
-    .skills { position: absolute; left: 24px; right: 24px; bottom: calc(100% - 6px); padding: 10px; border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: var(--shadow-pop); z-index: 5;
-      transform-origin: 12% 100%; transform: translateY(8px) scale(.96); opacity: 0; visibility: hidden; transition: transform .4s var(--spring), opacity .2s, visibility 0s .4s; }
-    .skills.open { transform: none; opacity: 1; visibility: visible; transition: transform .4s var(--spring), opacity .2s; }
-    .skills .skill { opacity: 0; transform: translateY(4px); }
-    .skills.open .skill { opacity: 1; transform: none; transition: opacity .3s var(--spring) calc(var(--i) * 22ms + 60ms), transform .4s var(--spring) calc(var(--i) * 22ms + 60ms), background .12s; }
-    .skills-head { display: flex; justify-content: space-between; padding: 2px 6px 8px; font-size: 12.5px; font-weight: 600; }
-    .skills-head .muted { font-weight: 400; }
-    .quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
-    .skill { display: flex; align-items: baseline; gap: 6px; border: 0; background: none; color: var(--text); font: 13px var(--sans); text-align: left; padding: 7px 8px; border-radius: 7px; cursor: pointer; }
-    .skill:hover { background: var(--surface-3); }
-    .skill .slash { color: var(--lime); font-family: var(--mono); }
-    .skill .muted { font-size: 12px; margin-left: auto; }
-    .skill.add { color: var(--text-dim); }
-    .skill:disabled { opacity: .45; cursor: not-allowed; }
-    .qa-editor { margin-bottom: 10px; }
+    mg-skills { position: absolute; left: 24px; right: 24px; bottom: 100%; display: block; }
 
     .agent-composer { position: relative; border-radius: 16px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong), 0 12px 32px -14px rgba(0,0,0,.7); padding: 12px 12px 10px 16px; transition: box-shadow .12s; }
     .agent-composer:focus-within { box-shadow: inset 0 0 0 1px rgba(182, 242, 61, .45), 0 12px 32px -14px rgba(0,0,0,.7); }
     .agent-composer textarea { display: block; width: 100%; min-height: 44px; max-height: 220px; resize: none; overflow-y: auto; border: 0; outline: none; padding: 2px 0 0; background: transparent; color: var(--text); font: 14px/1.55 var(--sans); }
     .agent-composer textarea::placeholder { color: var(--text-mute); }
     .composer-bar { display: flex; align-items: center; gap: 6px; margin-top: 8px; margin-left: -4px; min-width: 0; }
-    .pick { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 9px; border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: 13px; border: 0; cursor: pointer; }
+    .pick { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 9px; border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: var(--fs-md); border: 0; cursor: pointer; }
     .pick:hover { background: var(--surface-3); }
     .pick-icon { width: 14px; height: 14px; fill: none; stroke: var(--text-mute); stroke-width: 1.7; flex: none; }
     .picker { flex: 0 1 auto; min-width: 0; max-width: 220px; }
-    .slash-btn { width: 30px; justify-content: center; padding: 0; font: 500 14px var(--mono); color: var(--text-dim); }
-    .slash-btn.on { color: var(--lime); }
-    .model-label { font-size: 12px; color: var(--text-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+    .slash-btn { gap: 6px; padding: 0 12px; font: 500 var(--fs-md2) var(--sans); color: var(--text-dim); }
+    .slash-btn .slash-mark { font-family: var(--mono); color: var(--lime); }
+    .slash-btn.on { color: var(--text); }
+    .model-label { font-size: var(--fs-sm); color: var(--text-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
     .composer-send { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 10px; background: var(--lime); color: var(--on-lime); cursor: pointer; flex-shrink: 0; }
     .composer-send svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .composer-send:hover { background: var(--lime-soft); }
@@ -539,8 +511,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
     .composer-send.stop { background: var(--surface-3); color: var(--text); }
     .composer-send.stop svg { fill: currentColor; stroke: none; }
     .link { border: 0; background: none; padding: 0; color: var(--lime); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-    .seg button:disabled { opacity: .4; cursor: not-allowed; }
-    .composer-hints { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 8px; color: var(--text-mute); font-size: 12px; }
+    .composer-hints { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 8px; color: var(--text-mute); font-size: var(--fs-sm); }
 
     .agent-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; overflow: hidden; padding: 14px; border-left: 1px solid var(--border); background: var(--surface); transition: opacity .3s var(--spring), transform .5s var(--spring), border-color .3s; }
     .agent-side > :not(.resize-handle) { min-width: 270px; }
@@ -560,6 +531,7 @@ export class OrganizerPage implements OnDestroy {
   private api = inject(ApiService);
   private onboarding = inject(OnboardingStore);
   private toast = inject(ToastService);
+  private confirm = inject(ConfirmService);
   readonly inspector = inject(InspectorStore);
 
   input = '';
@@ -577,6 +549,11 @@ export class OrganizerPage implements OnDestroy {
     this.orgMode.set(m); try { localStorage.setItem('mg.orgMode', m); } catch { /* */ }
     if (m === 'claude') void this.checkClaude();
   }
+  readonly orgModeOptions: SegOption[] = [
+    { value: 'direct', label: 'API', title: 'Chat here using an OpenRouter API key (pay per use)' },
+    { value: 'claude', label: 'Claude', disabled: !this.backend.inElectron, title: this.backend.inElectron ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app' },
+    { value: 'mcp', label: 'MCP', title: 'An external client such as Claude Desktop drives Mr Goose over MCP' },
+  ];
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
   readonly scenarioOptions = computed(() => [{ value: '', label: 'Any scenario' }, ...this.ctx.scenarios().map(s => ({ value: s.code, label: s.name, hint: s.code }))]);
   readonly modelOptions = computed(() => [{ value: '', label: 'Any target model' }, ...this.ctx.models().map(m => ({ value: m.name, label: m.name }))]);
@@ -946,9 +923,6 @@ export class OrganizerPage implements OnDestroy {
   // the others pre-fill (they need your spec/note) and focus the box. Editable (+ new / right-click) and
   // persisted server-side once customised — see loadQuickActions / persistQuickActions.
   readonly quickActions = signal<QuickActionDto[]>(DEFAULT_QUICK_ACTIONS.map(a => ({ ...a })));
-  readonly editing = signal<string | null>(null);   // id of the action being edited, or null
-  readonly isNewAction = signal(false);
-  editDraft: QuickActionDto = { id: '', label: '', prompt: '', send: false };
 
   quick(a: QuickActionDto) {
     if (this.chat.streaming() || this.chat.uploading()) return;
@@ -957,29 +931,12 @@ export class OrganizerPage implements OnDestroy {
     if (a.send) this.send();
     else this.composer?.nativeElement.focus();
   }
-  editAction(ev: MouseEvent, a: QuickActionDto) { ev.preventDefault(); this.skillsOpen.set(false); this.editDraft = { ...a }; this.isNewAction.set(false); this.editing.set(a.id); }
-  addAction() { this.skillsOpen.set(false); this.editDraft = { id: crypto.randomUUID(), label: '', prompt: '', send: false }; this.isNewAction.set(true); this.editing.set(this.editDraft.id); }
-  cancelEdit() { this.editing.set(null); }
-  async saveEdit() {
-    const d: QuickActionDto = { ...this.editDraft, label: this.editDraft.label.trim(), prompt: this.editDraft.prompt };
-    if (!d.label || !d.prompt.trim()) return;
-    this.quickActions.update(list => { const i = list.findIndex(x => x.id === d.id); if (i >= 0) { const n = [...list]; n[i] = d; return n; } return [...list, d]; });
-    this.editing.set(null);
-    await this.persistQuickActions();
-  }
-  async deleteEdit() {
-    const id = this.editing(); if (!id) return;
-    this.quickActions.update(list => list.filter(x => x.id !== id));
-    this.editing.set(null);
-    await this.persistQuickActions();
-  }
   async resetActions() {
     try { await this.api.resetOrganizerQuickActions(); } catch { /* backend down */ }
     this.quickActions.set(DEFAULT_QUICK_ACTIONS.map(a => ({ ...a })));
-    this.editing.set(null);
     this.toast.ok('Skills reset to default');
   }
-  private async persistQuickActions() {
+  async persistQuickActions() {
     try { await this.api.setOrganizerQuickActions(this.quickActions()); this.toast.ok('Skills saved'); }
     catch { this.toast.err('Could not save skills'); }
   }
@@ -990,7 +947,15 @@ export class OrganizerPage implements OnDestroy {
   composerKeydown(event: KeyboardEvent) {
     // "/" in an empty box opens the skills menu instead of typing.
     if (event.key === '/' && !this.input && !event.isComposing) { event.preventDefault(); this.skillsOpen.set(true); return; }
-    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing) {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    // Ctrl/Cmd+Enter inserts a new line; Shift/Alt+Enter keep the native new line; plain Enter sends.
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      const area = event.target as HTMLTextAreaElement;
+      const start = area.selectionStart ?? area.value.length, end = area.selectionEnd ?? start;
+      this.input = area.value.slice(0, start) + '\n' + area.value.slice(end);
+      setTimeout(() => { area.selectionStart = area.selectionEnd = start + 1; area.style.height = 'auto'; area.style.height = Math.min(area.scrollHeight, 220) + 'px'; });
+    } else if (!event.shiftKey && !event.altKey) {
       event.preventDefault(); this.send();
     }
   }
@@ -1007,7 +972,8 @@ export class OrganizerPage implements OnDestroy {
   openFile(file: OrganizerFileInfo) { this.focusFile(file); this.showFiles.set(true); }
   uploadState(uploading: boolean) { if (uploading) this.chat.beginUpload(); else this.chat.uploading.set(false); }
   async deleteChat() {
-    if (this.chat.streaming() || this.chat.uploading() || !confirm('Delete this saved conversation and its files?')) return;
+    if (this.chat.streaming() || this.chat.uploading()) return;
+    if (!await this.confirm.ask({ title: 'Delete conversation', message: 'Delete this saved conversation and its files?', confirmText: 'Delete', danger: true })) return;
     try { await this.api.deleteOrganizerFiles(this.chat.activeId()); this.chat.deleteChat(); }
     catch { this.toast.err('Could not delete session files. The conversation has been kept.'); }
   }

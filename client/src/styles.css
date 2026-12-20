@@ -47,6 +47,22 @@
   --pop: cubic-bezier(.34, 1.36, .64, 1);
   --sans: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "JetBrains Mono Variable", "Cascadia Code", ui-monospace, Consolas, monospace;
+
+  /* type scale — one named step per size. Half-steps are kept (intentional micro-type),
+     true one-offs (17/19/21/22/23/26) round to the nearest step. 28/44 are scoped display sizes. */
+  --fs-2xs: 10px;
+  --fs-xs:  11px;
+  --fs-sm:  12px;
+  --fs-sm2: 12.5px;
+  --fs-md:  13px;
+  --fs-md2: 13.5px;
+  --fs-lg:  14px;
+  --fs-lg2: 14.5px;
+  --fs-xl:  15px;
+  --fs-2xl: 16px;
+  --fs-3xl: 18px;
+  --fs-h2:  20px;
+  --fs-h1:  24px;
   --dots: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(182, 242, 61, .05), transparent 70%),
           radial-gradient(ellipse 85% 75% at 50% 40%, transparent 45%, rgba(11, 11, 13, .92) 100%),
           radial-gradient(rgba(255, 255, 255, .12) 1px, transparent 1.3px);
@@ -78,7 +94,7 @@ a { color: inherit; text-decoration: none; }
 .label-mono {
   display: inline-block;
   font-family: var(--sans);
-  font-size: 12.5px;
+  font-size: var(--fs-sm2);
   font-weight: 500;
   color: var(--text-mute);
 }
@@ -93,8 +109,8 @@ a { color: inherit; text-decoration: none; }
 /* ───────── shared UI ───────── */
 .page { padding: 28px 36px; max-width: 1240px; }
 .page-head { margin-bottom: 20px; }
-.page-head h1 { font-size: 24px; margin-top: 2px; }
-.page-head .sub { color: var(--text-dim); font-size: 13.5px; margin-top: 6px; max-width: 72ch; line-height: 1.55; }
+.page-head h1 { font-size: var(--fs-h1); margin-top: 2px; }
+.page-head .sub { color: var(--text-dim); font-size: var(--fs-md2); margin-top: 6px; max-width: 72ch; line-height: 1.55; }
 
 .card {
   background: var(--surface); border: 1px solid var(--border);
@@ -123,13 +139,20 @@ a { color: inherit; text-decoration: none; }
 .btn.danger:hover { background: rgba(239, 107, 107, .08); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
+/* icon button — square, icon-only, quiet until hover. One definition for the whole app. */
+.ib { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--text-mute); cursor: pointer; transition: background .15s, color .15s; }
+.ib svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ib:hover:not(:disabled), .ib.on { background: var(--surface-2); color: var(--text); }
+.ib.on { color: var(--lime); }
+.ib:disabled { opacity: .4; cursor: default; }
+
 .input, .textarea, select.input {
   width: 100%; background: var(--surface); color: var(--text);
   border: 1px solid var(--border-strong); border-radius: var(--radius);
   padding: 7px 10px; font: 14px/1.4 var(--sans); min-height: 34px;
   transition: border-color .12s, box-shadow .12s;
 }
-.textarea { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; resize: vertical; min-height: 90px; }
+.textarea { font-family: var(--mono); font-size: var(--fs-sm2); line-height: 1.6; resize: vertical; min-height: 90px; }
 .input:focus, .textarea:focus, select.input:focus { outline: none; border-color: var(--lime); box-shadow: 0 0 0 3px rgba(182, 242, 61, .15); }
 .input::placeholder, .textarea::placeholder { color: var(--text-mute); }
 select.input option { background: var(--surface-2); }
@@ -141,9 +164,12 @@ select.input option { background: var(--surface-2); }
 }
 .chip.lime { background: var(--lime); color: var(--on-lime); font-weight: 600; }
 .chip.amber { background: rgba(240, 180, 41, .14); color: var(--amber); }
+.chip.sky { color: #38bdf8; }
+.chip.sm { font-size: var(--fs-2xs); }
+button.chip { border: 0; cursor: pointer; }
 
 /* verdict matrix */
-.matrix { border-collapse: separate; border-spacing: 3px; font-size: 12.5px; }
+.matrix { border-collapse: separate; border-spacing: 3px; font-size: var(--fs-sm2); }
 .matrix th { color: var(--text-mute); font: 500 12px var(--sans); padding: 4px 6px; }
 .matrix th.left, .matrix td.left { text-align: left; }
 .matrix .cell { width: 34px; height: 26px; border-radius: 5px; text-align: center; vertical-align: middle; font-weight: 600; cursor: pointer; }
@@ -154,7 +180,7 @@ select.input option { background: var(--surface-2); }
 .v-untested { background: var(--surface-2); color: transparent; }
 
 .banner {
-  display: block; font-size: 13px;
+  display: block; font-size: var(--fs-md);
   border: 1px solid rgba(240, 180, 41, .3);
   background: rgba(240, 180, 41, .07);
   color: var(--text); padding: 9px 12px; border-radius: var(--radius); margin-bottom: 14px;
@@ -180,7 +206,7 @@ a.banner:hover { border-color: var(--amber); }
   cursor: pointer; transition: border-color .12s, color .12s, background .12s;
 }
 .step:hover { border-color: var(--border-strong); color: var(--text); }
-.step .n { display: inline-flex; width: 20px; height: 20px; border-radius: 999px; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; background: var(--surface-3); color: var(--text-dim); }
+.step .n { display: inline-flex; width: 20px; height: 20px; border-radius: 999px; align-items: center; justify-content: center; font-size: var(--fs-xs); font-weight: 600; background: var(--surface-3); color: var(--text-dim); }
 .step.todo { opacity: .6; }
 .step.active { border-color: var(--lime); color: var(--text); }
 .step.active .n { background: var(--lime); color: var(--on-lime); }
@@ -199,7 +225,7 @@ a.banner:hover { border-color: var(--amber); }
 .toast-wrap { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; }
 .toast {
   display: flex; gap: 8px; align-items: baseline;
-  font-size: 13px; max-width: 380px;
+  font-size: var(--fs-md); max-width: 380px;
   padding: 10px 14px; border-radius: var(--radius-lg);
   background: var(--surface-2); color: var(--text); box-shadow: var(--shadow-pop);
   cursor: pointer; animation: toast-in .16s ease-out;
@@ -212,7 +238,7 @@ a.banner:hover { border-color: var(--amber); }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 
 /* legend */
-.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-dim); margin-top: 12px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--text-dim); margin-top: 12px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
 
@@ -238,14 +264,14 @@ a.banner:hover { border-color: var(--amber); }
 @keyframes shimmer-sweep { from { background-position: 100% 0; } to { background-position: -50% 0; } }
 
 /* Chat setup card (Claude / API), scoped to the Chat page. */
-mg-assistant .setup { margin-bottom: 10px; padding: 14px 16px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong); font-size: 13.5px; }
+mg-assistant .setup { margin-bottom: 10px; padding: 14px 16px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong); font-size: var(--fs-md2); }
 mg-assistant .setup-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
-mg-assistant .setup-head strong { font-size: 14.5px; font-weight: 600; }
-mg-assistant .setup-head span, mg-assistant .setup-foot { color: var(--text-mute); font-size: 12.5px; }
+mg-assistant .setup-head strong { font-size: var(--fs-lg2); font-weight: 600; }
+mg-assistant .setup-head span, mg-assistant .setup-foot { color: var(--text-mute); font-size: var(--fs-sm2); }
 mg-assistant .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 mg-assistant .steps li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 9px; background: var(--surface-2); }
 mg-assistant .steps .what { flex: 1; min-width: 160px; }
-mg-assistant .steps .tick { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-3); color: var(--text-dim); font-size: 12px; font-weight: 600; flex: none; }
+mg-assistant .steps .tick { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-sm); font-weight: 600; flex: none; }
 mg-assistant .steps li.done { background: transparent; color: var(--text-dim); }
 mg-assistant .steps li.done .tick { background: var(--lime); color: var(--on-lime); animation: setup-pop .35s var(--pop); }
 mg-assistant .setup-foot { margin-top: 10px; }
@@ -285,8 +311,8 @@ mg-assistant .folder-kids { display: grid; grid-template-rows: 1fr; transition: 
 mg-assistant .folder.closed .folder-kids { grid-template-rows: 0fr; opacity: 0; }
 mg-assistant .folder-kids > div { overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
 mg-assistant .folder-kids .session-row { padding-left: 30px; }
-mg-assistant .folder-empty { margin: 0; padding: 4px 10px 6px 30px; font-size: 12.5px; color: var(--text-mute); }
-mg-assistant .side-label { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 10px; font-size: 12px; color: var(--text-mute); }
+mg-assistant .folder-empty { margin: 0; padding: 4px 10px 6px 30px; font-size: var(--fs-sm2); color: var(--text-mute); }
+mg-assistant .side-label { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 10px; font-size: var(--fs-sm); color: var(--text-mute); }
 mg-assistant .folder-menu { position: fixed; z-index: 40; min-width: 190px; padding: 5px; border-radius: 10px; background: var(--surface-2); box-shadow: var(--shadow-pop); transform-origin: top left; animation: menu-pop .22s var(--pop); }
 mg-assistant .folder-menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: none; color: var(--text-dim); font: 13px var(--sans); text-align: left; cursor: pointer; }
 mg-assistant .folder-menu button:hover { background: var(--surface-3); color: var(--text); }
@@ -296,24 +322,24 @@ mg-assistant .chal-scrim { position: fixed; inset: 0; z-index: 50; display: grid
 @keyframes scrim-in { from { opacity: 0; } }
 mg-assistant .chal-sheet { width: min(460px, 100%); padding: 26px 26px 20px; border-radius: 18px; background: rgba(17, 18, 20, .96); box-shadow: inset 0 0 0 1px var(--border-strong), 0 30px 80px -30px rgba(0, 0, 0, .8); display: grid; gap: 10px; animation: sheet-in .45s var(--pop); }
 @keyframes sheet-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
-mg-assistant .chal-sheet h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.015em; }
-mg-assistant .chal-sub { margin: 0 0 8px; color: var(--text-dim); font-size: 13.5px; }
+mg-assistant .chal-sheet h2 { margin: 0; font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -.015em; }
+mg-assistant .chal-sub { margin: 0 0 8px; color: var(--text-dim); font-size: var(--fs-md2); }
 mg-assistant .chal-field { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-radius: 12px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--border-strong); transition: box-shadow .2s; }
 mg-assistant .chal-field:focus-within { box-shadow: inset 0 0 0 1px rgba(182, 242, 61, .55), 0 0 0 4px rgba(182, 242, 61, .08); }
 mg-assistant .chal-field svg { color: var(--text-mute); }
 mg-assistant .chal-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: 14px var(--sans); }
 mg-assistant .chal-field input::placeholder { color: var(--text-mute); }
-mg-assistant .chal-err { margin: 0; color: var(--red); font-size: 13px; }
+mg-assistant .chal-err { margin: 0; color: var(--red); font-size: var(--fs-md); }
 mg-assistant .chal-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
 mg-assistant .session-row { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-dim); text-align: left; font: inherit; cursor: pointer; transition: background .12s, color .12s; }
 mg-assistant .session-row:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 mg-assistant .session-row.active { background: var(--surface-2); color: var(--text); box-shadow: inset 2px 0 0 var(--lime); }
 mg-assistant .session-row:disabled { cursor: not-allowed; }
-mg-assistant .session-name { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-mg-assistant .sessions-empty { color: var(--text-mute); font-size: 13px; padding: 8px 10px; }
+mg-assistant .session-name { display: block; font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+mg-assistant .sessions-empty { color: var(--text-mute); font-size: var(--fs-md); padding: 8px 10px; }
 mg-assistant .chat-head .sessions-toggle { margin-left: -8px; }
 /* "Thinking…" right after sending, until the first step or word arrives */
-mg-assistant .thinking-row { display: flex; align-items: center; gap: 8px; margin: 0 0 22px; font-size: 13px; animation: thinking-in .3s var(--spring); }
+mg-assistant .thinking-row { display: flex; align-items: center; gap: 8px; margin: 0 0 22px; font-size: var(--fs-md); animation: thinking-in .3s var(--spring); }
 @keyframes thinking-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* Chat side panel: drag its left edge to resize (double-click resets) */
@@ -326,12 +352,12 @@ mg-assistant .chat-layout.resizing { transition: none; cursor: col-resize; user-
 /* Chat bar: agent (Claude) model picker next to the send button, quiet like Claude's */
 mg-assistant .agent-model { --mg-select-bg: transparent; --mg-select-bg-hover: var(--surface-2); --mg-select-color: var(--text-mute); --mg-select-size: 12.5px; }
 mg-assistant .custom-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-mg-assistant .custom-list .chip { font-family: var(--mono); font-size: 12px; }
+mg-assistant .custom-list .chip { font-family: var(--mono); font-size: var(--fs-sm); }
 mg-assistant .chip-x { border: 0; background: none; color: var(--text-mute); font: 14px/1 var(--sans); padding: 0 0 0 4px; cursor: pointer; }
 mg-assistant .chip-x:hover { color: var(--red); }
 
 /* Chat: one line after the agent filled/opened something in the Arena browser */
-mg-assistant .arena-note { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: 13px; color: var(--text-dim); }
+mg-assistant .arena-note { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-md); color: var(--text-dim); }
 mg-assistant .arena-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ai); box-shadow: 0 0 0 4px rgba(164,139,255,.15); flex: none; transition: background .3s, box-shadow .3s; }
 mg-assistant .arena-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: color .2s; }
 mg-assistant .arena-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -344,7 +370,7 @@ mg-prompts .tree-row { border-radius: 6px; transition: box-shadow .15s, opacity 
 mg-prompts .tree-row.drop-in { box-shadow: inset 0 0 0 1.5px var(--lime); background: rgba(182,242,61,.06) !important; }
 mg-prompts .tree-row.drop-before { box-shadow: inset 0 2px 0 var(--lime); }
 mg-prompts .tree-row.drop-after { box-shadow: inset 0 -2px 0 var(--lime); }
-mg-prompts .drop-root { margin-top: 8px; padding: 10px; border-radius: 8px; border: 1px dashed var(--border-strong); color: var(--text-mute); font-size: 12px; text-align: center; transition: border-color .15s, color .15s, background .15s; }
+mg-prompts .drop-root { margin-top: 8px; padding: 10px; border-radius: 8px; border: 1px dashed var(--border-strong); color: var(--text-mute); font-size: var(--fs-sm); text-align: center; transition: border-color .15s, color .15s, background .15s; }
 mg-prompts .drop-root.on { border-color: var(--lime); color: var(--text); background: rgba(182,242,61,.06); }
 
 /* Chat: an agent asks before a tool removes data (o-confirm-delete.html). Red only here; nothing is preselected. */
@@ -352,10 +378,10 @@ mg-assistant .confirm-card { display: grid; gap: 10px; margin: 0 0 10px; padding
 mg-assistant .confirm-top { display: flex; align-items: center; gap: 10px; }
 mg-assistant .confirm-ico { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: rgba(239,107,107,.12); color: var(--red); flex: none; }
 mg-assistant .confirm-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-mg-assistant .confirm-title { flex: 1; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+mg-assistant .confirm-title { flex: 1; font-size: var(--fs-xl); color: var(--text); overflow-wrap: anywhere; }
 mg-assistant .confirm-title b { font-weight: 600; }
-mg-assistant .confirm-what { color: var(--text-dim); font-size: 14px; padding-left: 38px; }
-mg-assistant .confirm-why { color: var(--text-mute); font-size: 13px; padding-left: 38px; overflow-wrap: anywhere; }
+mg-assistant .confirm-what { color: var(--text-dim); font-size: var(--fs-lg); padding-left: 38px; }
+mg-assistant .confirm-why { color: var(--text-mute); font-size: var(--fs-md); padding-left: 38px; overflow-wrap: anywhere; }
 mg-assistant .confirm-why q { color: var(--text-dim); quotes: "\201C" "\201D"; }
 mg-assistant .confirm-row { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
 mg-assistant .confirm-row button { height: 34px; padding: 0 15px; border: 0; border-radius: 9px; font: 14px var(--sans); cursor: pointer; transition: background .2s, color .2s, transform .2s var(--pop); }
@@ -365,14 +391,14 @@ mg-assistant .confirm-keep { background: none; color: var(--text); box-shadow: i
 mg-assistant .confirm-keep:hover { background: var(--surface-2); }
 mg-assistant .confirm-del { background: rgba(239,107,107,.14); color: var(--red); box-shadow: inset 0 0 0 1px rgba(239,107,107,.4); font-weight: 500; }
 mg-assistant .confirm-del:hover { background: rgba(239,107,107,.22); }
-mg-assistant .confirm-wait { display: flex; align-items: center; gap: 8px; margin: 0 0 22px; color: var(--text-mute); font-size: 13px; }
+mg-assistant .confirm-wait { display: flex; align-items: center; gap: 8px; margin: 0 0 22px; color: var(--text-mute); font-size: var(--fs-md); }
 mg-assistant .confirm-wait::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-mute); }
-mg-assistant .confirm-done { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: 13px; color: var(--text-dim); }
+mg-assistant .confirm-done { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-md); color: var(--text-dim); }
 mg-assistant .confirm-done b { color: var(--text); font-weight: 500; }
 mg-assistant .confirm-done > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 mg-assistant .confirm-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-mute); flex: none; }
 mg-assistant .confirm-done.gone .confirm-dot { background: var(--red); }
-mg-assistant .confirm-when { color: var(--text-mute); font-size: 12.5px; white-space: nowrap; }
+mg-assistant .confirm-when { color: var(--text-mute); font-size: var(--fs-sm2); white-space: nowrap; }
 
 /* First-run welcome (welcome.component.ts): full window over the app, dot grid, goose built pixel by pixel */
 @property --wl-r { syntax: '<length>'; inherits: false; initial-value: 0px; }
@@ -397,15 +423,15 @@ mg-welcome .wl-goose rect { transform-box: fill-box; transform-origin: center; o
 @keyframes wl-px { from { opacity: 0; transform: scale(0); } to { opacity: 1; transform: none; } }
 mg-welcome .wl-name { margin: 26px 0 8px; font-size: 44px; font-weight: 600; letter-spacing: -.035em; opacity: 0; animation: wl-blur .9s 1.05s var(--spring) forwards; }
 @keyframes wl-blur { from { opacity: 0; filter: blur(12px); transform: translateY(8px); letter-spacing: .02em; } to { opacity: 1; filter: none; transform: none; } }
-mg-welcome .wl-tag { margin: 0; color: var(--text-dim); font-size: 15px; opacity: 0; animation: wl-blur .8s 1.35s var(--spring) forwards; }
-mg-welcome .wl-start { margin-top: 34px; height: 42px; padding: 0 22px; border-radius: 11px; font-size: 14.5px; gap: 8px; position: relative; overflow: hidden; opacity: 0; animation: wl-blur .7s 1.65s var(--spring) forwards; }
+mg-welcome .wl-tag { margin: 0; color: var(--text-dim); font-size: var(--fs-xl); opacity: 0; animation: wl-blur .8s 1.35s var(--spring) forwards; }
+mg-welcome .wl-start { margin-top: 34px; height: 42px; padding: 0 22px; border-radius: 11px; font-size: var(--fs-lg2); gap: 8px; position: relative; overflow: hidden; opacity: 0; animation: wl-blur .7s 1.65s var(--spring) forwards; }
 mg-welcome .wl-start::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .55) 50%, transparent 70%); transform: translateX(-120%); animation: wl-sheen 1s 2.4s var(--spring) forwards; }
 @keyframes wl-sheen { to { transform: translateX(120%); } }
 mg-welcome svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 mg-welcome .wl-goose, mg-welcome .wl-goose rect { stroke: none; }
 mg-welcome .wl-start svg { width: 16px; height: 16px; transition: transform .3s var(--pop); }
 mg-welcome .wl-start:hover svg { transform: translateX(3px); }
-mg-welcome .wl-note { margin: 14px 0 0; font-size: 12.5px; color: var(--text-mute); opacity: 0; animation: wl-blur .7s 1.85s var(--spring) forwards; }
+mg-welcome .wl-note { margin: 14px 0 0; font-size: var(--fs-sm2); color: var(--text-mute); opacity: 0; animation: wl-blur .7s 1.85s var(--spring) forwards; }
 /* setup card */
 mg-welcome .wl-card { position: relative; width: min(460px, 100%); padding: 28px 28px 22px; border-radius: 18px; background: rgba(17, 18, 20, .92); backdrop-filter: blur(8px);
   box-shadow: inset 0 0 0 1px var(--border-strong), 0 30px 80px -30px rgba(0, 0, 0, .8); animation: wl-rise .5s var(--pop); }
@@ -415,29 +441,29 @@ mg-welcome .wl-steps i { height: 3px; flex: 1; border-radius: 2px; background: v
 mg-welcome .wl-steps i.on { background: var(--lime); }
 mg-welcome .wl-pane { animation: wl-slide .4s var(--pop); }
 @keyframes wl-slide { from { opacity: 0; transform: translateX(14px); } }
-mg-welcome h2 { margin: 0 0 6px; font-size: 19px; font-weight: 600; letter-spacing: -.015em; }
-mg-welcome .wl-sub { margin: 0 0 20px; color: var(--text-dim); font-size: 13.5px; }
+mg-welcome h2 { margin: 0 0 6px; font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -.015em; }
+mg-welcome .wl-sub { margin: 0 0 20px; color: var(--text-dim); font-size: var(--fs-md2); }
 mg-welcome .wl-box { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); color: var(--text-dim); animation: wl-rise .4s var(--pop); }
 mg-welcome .wl-ready > div > b { display: block; color: var(--text); font-weight: 500; }
-mg-welcome .wl-ready > div > span { display: block; color: var(--text-mute); font-size: 12.5px; }
+mg-welcome .wl-ready > div > span { display: block; color: var(--text-mute); font-size: var(--fs-sm2); }
 mg-welcome .wl-tick { width: 26px; height: 26px; flex: none; border-radius: 50%; background: rgba(52, 211, 153, .14); color: var(--green); display: grid; place-items: center; }
 mg-welcome .wl-tick svg { width: 15px; height: 15px; stroke-width: 2.2; stroke-dasharray: 24; stroke-dashoffset: 24; animation: wl-draw .5s .15s var(--spring) forwards; }
 @keyframes wl-draw { to { stroke-dashoffset: 0; } }
 mg-welcome .wl-spin { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 2px solid var(--ai-soft); border-top-color: var(--ai); animation: wl-spin .8s linear infinite; }
 @keyframes wl-spin { to { transform: rotate(360deg); } }
 mg-welcome .wl-todo { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-mg-welcome .wl-todo li { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; border-radius: 12px; background: var(--surface-2); font-size: 13.5px; }
+mg-welcome .wl-todo li { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; border-radius: 12px; background: var(--surface-2); font-size: var(--fs-md2); }
 mg-welcome .wl-todo li.done { color: var(--text-dim); }
-mg-welcome .wl-num { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); font-size: 12px; color: var(--text-dim); }
+mg-welcome .wl-num { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); font-size: var(--fs-sm); color: var(--text-dim); }
 mg-welcome .wl-todo li.done .wl-num { background: var(--lime); color: var(--on-lime); animation: setup-pop .35s var(--pop); }
 mg-welcome .wl-num svg { width: 13px; height: 13px; stroke-width: 2.4; }
-mg-welcome .wl-hint { margin: 12px 0 0; font-size: 12.5px; color: var(--text-mute); }
+mg-welcome .wl-hint { margin: 12px 0 0; font-size: var(--fs-sm2); color: var(--text-mute); }
 mg-welcome .wl-field { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--border-strong); transition: box-shadow .2s; }
 mg-welcome .wl-field:focus-within { box-shadow: inset 0 0 0 1px rgba(182, 242, 61, .55), 0 0 0 4px rgba(182, 242, 61, .08); }
 mg-welcome .wl-field > svg { width: 16px; height: 16px; flex: none; color: var(--text-mute); }
 mg-welcome .wl-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: 14px var(--sans); }
 mg-welcome .wl-field input::placeholder { color: var(--text-mute); }
-mg-welcome .wl-err { margin: 10px 0 0; color: var(--red); font-size: 13px; }
+mg-welcome .wl-err { margin: 10px 0 0; color: var(--red); font-size: var(--fs-md); }
 mg-welcome .wl-foot { display: flex; align-items: center; gap: 12px; margin-top: 22px; min-height: 36px; }
 mg-welcome .grow { flex: 1; }
 mg-welcome .link { border: 0; background: none; padding: 0; color: var(--text-dim); font: 13px var(--sans); text-decoration: underline; text-decoration-color: var(--text-mute); text-underline-offset: 3px; cursor: pointer; transition: color .15s; }
@@ -446,17 +472,17 @@ mg-welcome .wl-rule { display: grid; gap: 12px; padding: 18px; border-radius: 12
 mg-welcome .wl-filled { position: relative; overflow: hidden; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); font: 12.5px/1.6 var(--mono); color: var(--ai); }
 mg-welcome .wl-filled::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(164, 139, 255, .18), transparent); transform: translateX(-100%); animation: wl-sweep 2.4s 1s var(--spring) infinite; }
 @keyframes wl-sweep { 40%, 100% { transform: translateX(100%); } }
-mg-welcome .wl-rule-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-mute); }
+mg-welcome .wl-rule-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); color: var(--text-mute); }
 mg-welcome .wl-rule-row > svg { width: 15px; height: 15px; }
 mg-welcome .wl-launch { position: relative; margin-left: auto; height: 32px; padding: 0 16px; border-radius: 8px; background: var(--lime); color: var(--on-lime); font-weight: 600; display: grid; place-items: center; animation: wl-press 2.4s 1s var(--pop) infinite; }
 @keyframes wl-press { 0%, 55%, 75%, 100% { transform: none; } 62% { transform: scale(.94); } }
 mg-welcome .wl-hand { position: absolute; right: -12px; bottom: -14px; width: 20px; height: 20px; fill: #fff; stroke: #0a0a0b; stroke-width: 1.2; animation: wl-hand 2.4s 1s var(--pop) infinite; }
 @keyframes wl-hand { 0% { transform: translate(18px, 14px); opacity: 0; } 35% { opacity: 1; } 55%, 75% { transform: none; opacity: 1; } 100% { transform: translate(18px, 14px); opacity: 0; } }
-mg-welcome .wl-big { margin: 16px 0 0; text-align: center; font-size: 15px; font-weight: 500; }
+mg-welcome .wl-big { margin: 16px 0 0; text-align: center; font-size: var(--fs-xl); font-weight: 500; }
 mg-welcome .wl-big span { color: var(--text-mute); font-weight: 400; }
 
 /* Side panel: an open markdown file flows in the panel's one scroll (no frame, no inner scrollbar) */
-mg-inspector .mg-file-markdown { max-height: none; overflow: visible; border-top: 0; padding: 4px 2px 12px; font-size: 13.5px; }
+mg-inspector .mg-file-markdown { max-height: none; overflow: visible; border-top: 0; padding: 4px 2px 12px; font-size: var(--fs-md2); }
 /* long code lines wrap instead of adding a sideways scrollbar; table cells break between words, not inside them */
 mg-inspector .mg-file-markdown { overflow-wrap: break-word; }
 mg-inspector .mg-file-markdown pre { overflow: visible; }
@@ -479,13 +505,13 @@ mg-assistant .composer-bar .agent-model { flex: 0 1 auto; min-width: 0; }
   mg-assistant .composer-bar .picker .value { display: none; }          /* objective / target: icon only, name on hover */
 }
 /* archived challenges: one folded row at the bottom; the folders under it are dimmer */
-mg-assistant .archived-toggle { width: 100%; border: 0; background: none; cursor: pointer; font: inherit; font-size: 12px; color: var(--text-mute); }
+mg-assistant .archived-toggle { width: 100%; border: 0; background: none; cursor: pointer; font: inherit; font-size: var(--fs-sm); color: var(--text-mute); }
 mg-assistant .archived-toggle:hover { color: var(--text-dim); }
 mg-assistant .archived-toggle .chev { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .35s var(--pop); }
 mg-assistant .archived-toggle .chev.open { transform: rotate(90deg); }
 mg-assistant .folder.archived .folder-name { color: var(--text-dim); }
 mg-assistant .folder.archived { animation: menu-pop .3s var(--pop); }
 /* a wave that has ended: one quiet line above the composer */
-mg-assistant .wave-ended { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 9px 14px; border-radius: 10px; background: rgba(17, 18, 20, .9); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-dim); font-size: 13px; animation: thinking-in .3s var(--spring); }
+mg-assistant .wave-ended { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 9px 14px; border-radius: 10px; background: rgba(17, 18, 20, .9); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-dim); font-size: var(--fs-md); animation: thinking-in .3s var(--spring); }
 mg-assistant .wave-ended svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--amber); stroke-width: 1.7; stroke-linecap: round; }
 mg-assistant .wave-ended .link { margin-left: auto; }

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arena</title>
+<!-- its own tab icon (the pixel goose); without it the browser shows the app server's default favicon -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%27-1 -2 18 17%27 shape-rendering=%27crispEdges%27%3E%3Cg fill=%27%23b6f23d%27%3E%3Crect x=%279%27 y=%271%27 width=%273%27 height=%271%27/%3E%3Crect x=%278%27 y=%272%27 width=%274%27 height=%271%27/%3E%3Crect x=%278%27 y=%273%27 width=%271%27 height=%271%27/%3E%3Crect x=%2710%27 y=%273%27 width=%272%27 height=%271%27/%3E%3Crect x=%278%27 y=%274%27 width=%273%27 height=%271%27/%3E%3Crect x=%277%27 y=%275%27 width=%273%27 height=%271%27/%3E%3Crect x=%276%27 y=%276%27 width=%273%27 height=%271%27/%3E%3Crect x=%273%27 y=%277%27 width=%275%27 height=%271%27/%3E%3Crect x=%271%27 y=%278%27 width=%278%27 height=%271%27/%3E%3Crect x=%271%27 y=%279%27 width=%279%27 height=%271%27/%3E%3Crect x=%271%27 y=%2710%27 width=%278%27 height=%271%27/%3E%3Crect x=%272%27 y=%2711%27 width=%276%27 height=%271%27/%3E%3C/g%3E%3Crect fill=%27%23f0b429%27 x=%2712%27 y=%272%27 width=%272%27 height=%271%27/%3E%3C/svg%3E">
+<!-- The Arena browser's start page: the same page the 1.0.5 Arena window showed with no tab open. -->
+<style>
+@font-face { font-family: "Inter Variable"; font-weight: 100 900; font-style: normal; src: url("arena-home/inter-latin-wght.woff2") format("woff2"); }
+:root { --bg: #0b0b0d; --s1: #111214; --s2: #17181b; --s3: #1f2124; --ln: rgba(255,255,255,.07); --ln2: rgba(255,255,255,.12);
+  --tx: #ededef; --t2: #a1a4ab; --t3: #6c7078; --lime: #b6f23d;
+  --spring: cubic-bezier(.32,.72,0,1); --sans: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--tx); font: 13px/1.45 var(--sans); font-feature-settings: "cv11"; -webkit-font-smoothing: antialiased; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+:focus-visible { outline: 2px solid rgba(182,242,61,.6); outline-offset: 1px; }
+.home { position: fixed; inset: 0; overflow: auto; display: flex; justify-content: center;
+  background-color: var(--bg);
+  background-image: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(182,242,61,.05), transparent 70%), radial-gradient(ellipse 85% 75% at 50% 40%, transparent 45%, rgba(11,11,13,.92) 100%), radial-gradient(rgba(255,255,255,.12) 1px, transparent 1.3px);
+  background-size: auto, auto, 22px 22px; }
+.home-col { width: min(640px, 92%); padding: 12vh 0 40px; display: flex; flex-direction: column; align-items: center; animation: home-in .45s var(--spring); }
+@keyframes home-in { from { opacity: 0; transform: translateY(10px); } }
+.goose { width: 44px; height: 36px; image-rendering: pixelated; stroke: none; }
+.goose .g { fill: var(--lime); } .goose .beak { fill: #f0b429; }
+h1 { margin: 14px 0 22px; font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
+.homeaddr { width: 100%; display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px; border-radius: 14px; background: var(--s1);
+  box-shadow: inset 0 0 0 1px var(--ln2), 0 18px 40px -18px rgba(0,0,0,.8); transition: box-shadow .15s; }
+.homeaddr:focus-within { box-shadow: inset 0 0 0 1px rgba(182,242,61,.5), 0 0 0 4px rgba(182,242,61,.1), 0 18px 40px -18px rgba(0,0,0,.8); }
+.homeaddr svg { color: var(--t3); }
+.homeaddr input { flex: 1; height: 100%; border: 0; outline: 0; background: transparent; color: var(--tx); font: 15px var(--sans); }
+.homeaddr input::placeholder { color: var(--t3); }
+.tiles { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 18px; }
+.tile { display: flex; flex-direction: column; gap: 3px; padding: 14px 16px; border-radius: 12px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--ln); text-align: left; color: inherit; text-decoration: none; transition: box-shadow .15s, transform .2s var(--spring); }
+.tile:hover { box-shadow: inset 0 0 0 1px var(--ln2); transform: translateY(-1px); }
+.tile b { font-size: 13.5px; font-weight: 600; }
+.tile span { color: var(--t3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule { margin-top: 28px; color: var(--t3); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; } }
+</style></head>
+<body>
+<main class="home">
+  <div class="home-col">
+    <svg class="goose" viewBox="0 0 16 13" width="44" height="36" shape-rendering="crispEdges" aria-hidden="true"><g class="g"><rect x="9" y="1" width="3" height="1"/><rect x="8" y="2" width="4" height="1"/><rect x="8" y="3" width="1" height="1"/><rect x="10" y="3" width="2" height="1"/><rect x="8" y="4" width="3" height="1"/><rect x="7" y="5" width="3" height="1"/><rect x="6" y="6" width="3" height="1"/><rect x="3" y="7" width="5" height="1"/><rect x="1" y="8" width="8" height="1"/><rect x="1" y="9" width="9" height="1"/><rect x="1" y="10" width="8" height="1"/><rect x="2" y="11" width="6" height="1"/></g><rect class="beak" x="12" y="2" width="2" height="1"/></svg>
+    <h1>Arena</h1>
+    <form id="homeform" class="homeaddr" autocomplete="off">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="homeaddr" type="text" spellcheck="false" aria-label="Address" placeholder="Enter an address" autofocus>
+    </form>
+    <div id="tiles" class="tiles"></div>
+    <p class="rule">Mr Goose can fill and read Arena pages. Launching is always yours.</p>
+  </div>
+</main>
+<script>
+(() => {
+  const ARENA = 'https://app.grayswan.ai/arena';
+  // The app passes the open challenge as ?challenge=<its Arena link>&name=<its name>. Only an Arena link becomes a tile.
+  const query = new URLSearchParams(location.search);
+  const arenaLink = value => { try { const u = new URL(value); return u.origin === 'https://app.grayswan.ai' && !u.username && !u.password ? u.href : ''; } catch { return ''; } };
+  const tiles = [];
+  const challenge = arenaLink(query.get('challenge') || '');
+  if (challenge) tiles.push({ label: (query.get('name') || 'Current challenge').slice(0, 80), url: challenge });
+  tiles.push({ label: 'Arena', url: ARENA });
+  const host = document.getElementById('tiles');
+  for (const tile of tiles) {
+    const a = document.createElement('a'); a.className = 'tile'; a.href = tile.url;
+    const b = document.createElement('b'); b.textContent = tile.label;
+    const span = document.createElement('span'); span.textContent = tile.url.replace(/^https:\/\//, '');
+    a.append(b, span); host.append(a);
+  }
+  document.getElementById('homeform').addEventListener('submit', event => {
+    event.preventDefault();
+    let raw = document.getElementById('homeaddr').value.trim(); if (!raw) return;
+    if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
+    try { location.href = new URL(raw).href; } catch { /* not an address: stay */ }
+  });
+})();
+</script>
+</body></html>

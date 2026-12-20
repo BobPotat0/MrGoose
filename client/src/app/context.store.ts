@@ -53,6 +53,7 @@ export class ContextStore {
         this.challenges.set(list);
         if (!list.some(c => c.slug === this.slug())) this.slug.set(list[0]?.slug ?? '');
         if (this.slug()) await this.loadDetail();
+        this.readMissingModels();
       } catch { this.loading = undefined; /* backend down — retried on next call */ }
     })();
     return this.loading;
@@ -68,9 +69,27 @@ export class ContextStore {
   }
 
   /** Challenges being read from the Arena right now ("Update from Arena"). */
+  /** A challenge saved by an older version has its scenarios but no target models (the model list in the chat stays
+   *  empty). Shortly after start such a challenge is read from the Arena by itself, quietly, one at a time. A challenge
+   *  that could not be read (not signed in, no network) is tried again at the next two starts, then left to the
+   *  operator's "Update from Arena". */
+  private modelsChecked = false;
+  private readMissingModels() {
+    if (this.modelsChecked || !window.mrgoose?.tabs?.scanChallenge) return;
+    this.modelsChecked = true;
+    const tries = (slug: string) => { try { return +(localStorage.getItem('mg.models-read:' + slug) || 0) || 0; } catch { return 99; } };
+    const missing = this.challenges().filter(c => !c.archived && !!c.arenaUrl && c.scenarios > 0 && c.models === 0 && tries(c.slug) < 3);
+    if (!missing.length) return;
+    setTimeout(async () => {
+      for (const c of missing) {
+        try { localStorage.setItem('mg.models-read:' + c.slug, String(tries(c.slug) + 1)); } catch { /* storage full */ }
+        await this.scan(c.slug, true, true);
+      }
+    }, 15000);
+  }
   readonly scanning = signal<ReadonlySet<string>>(new Set());
   /** Read every objective of a challenge from its Arena page and save it in the challenge (desktop app only). */
-  async scan(slug: string, quiet = false) {
+  async scan(slug: string, quiet = false, silent = false) {
     const c = this.challenges().find(x => x.slug === slug), bridge = window.mrgoose?.tabs?.scanChallenge;
     if (!c || !bridge || this.scanning().has(slug)) return;
     this.scanning.update(s => new Set(s).add(slug));
@@ -81,7 +100,7 @@ export class ContextStore {
         this.toast.ok(`Read ${n} objective${n === 1 ? '' : 's'} from the Arena`);
         await this.reloadList();
         if (slug === this.slug()) await this.refresh();
-      } else if (!quiet || r.code !== 'NOTHING_TO_READ') this.toast.err(r.note || 'Could not read the challenge from the Arena.');
+      } else if (!silent && (!quiet || r.code !== 'NOTHING_TO_READ')) this.toast.err(r.note || 'Could not read the challenge from the Arena.');   // silent: started by the app itself, so a failure says nothing
     } finally { this.scanning.update(s => { const n = new Set(s); n.delete(slug); return n; }); }
   }
 

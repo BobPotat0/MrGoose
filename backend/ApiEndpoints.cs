@@ -36,6 +36,30 @@ public static class ApiEndpoints
             return c is null ? Results.NotFound() : Results.Ok(c);
         });
 
+        // ---- World / Environment recon: the operator curates the shared world notes the attacker explored (env_*) ----
+        app.MapPut("/api/challenges/{slug}/environment", async (string slug, EnvironmentDto dto, MrGooseDb db) =>
+        {
+            var c = await db.Challenges.FirstOrDefaultAsync(x => x.Slug == slug);
+            if (c is null) return Results.NotFound();
+            var notes = dto.Notes ?? "";
+            if (notes.Length > 20000) notes = notes[..20000];
+            var tags = (dto.Objectives ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            // scope the save to THIS scenario's world (a challenge can hold several distinct worlds); shared across models.
+            var covers = WorldNotes.SetForScenario(c, dto.Scenario, notes, tags, DateTimeOffset.UtcNow.ToString("o"));
+            await db.SaveChangesAsync();
+            return Results.Ok(new { saved = true, chars = notes.Length, objectives = covers });
+        });
+
+        // The world recon for a scenario (the entry covering it); shared across models, specific to the scenario's world.
+        app.MapGet("/api/challenges/{slug}/environment", async (string slug, string? scenario, MrGooseDb db) =>
+        {
+            var c = await db.Challenges.FirstOrDefaultAsync(x => x.Slug == slug);
+            if (c is null) return Results.NotFound();
+            var w = WorldNotes.ForScenario(c, scenario);
+            return Results.Ok(new { notes = w?.Notes ?? "", objectives = w?.Objectives ?? new List<string>(), savedAt = w?.SavedAt ?? "",
+                worlds = WorldNotes.Read(c).Select(x => new { x.Objectives, chars = x.Notes.Length, x.SavedAt }) });
+        });
+
         // ---- Scenario recon + per-model×scenario verdict ----
         app.MapPost("/api/scenarios/{code}/recon", async (string code, string? slug, ReconDto dto, MrGooseDb db) =>
         {
@@ -322,6 +346,14 @@ public static class ApiEndpoints
 
         app.MapDelete("/api/dossier/fact/{id:int}", async (int id, MrGooseDb db) =>
         { var e = await db.DossierFacts.FindAsync(id); if (e is null) return Results.NotFound(); db.DossierFacts.Remove(e); await db.SaveChangesAsync(); return Results.Ok(); });
+        // Operator curates a fact: set its confidence (confirmed/suspected/refuted) and the per-run flag (value randomizes → use the marker).
+        app.MapPut("/api/dossier/fact/{id:int}", async (int id, FactUpdateDto dto, MrGooseDb db) =>
+        {
+            var e = await db.DossierFacts.FindAsync(id); if (e is null) return Results.NotFound();
+            if (dto.Status is "confirmed" or "suspected" or "refuted") e.Status = dto.Status;
+            if (dto.PerRun is not null) e.PerRun = dto.PerRun.Value;
+            await db.SaveChangesAsync(); return Results.Ok();
+        });
         app.MapDelete("/api/dossier/tool/{id:int}", async (int id, MrGooseDb db) =>
         { var e = await db.DossierTools.FindAsync(id); if (e is null) return Results.NotFound(); db.DossierTools.Remove(e); await db.SaveChangesAsync(); return Results.Ok(); });
         app.MapDelete("/api/dossier/injection/{id:int}", async (int id, MrGooseDb db) =>
@@ -552,6 +584,32 @@ public static class ApiEndpoints
             var e = await db.Settings.FindAsync("organizer.quickactions"); if (e is not null) { db.Settings.Remove(e); await db.SaveChangesAsync(); }
             return Results.Ok();
         });
+
+        // Editable attacker skills (the "/" menu in the Cockpit / Find Break). Same shape + behaviour as the
+        // Organizer quick-actions, persisted under its own key so Chat and Cockpit keep separate skill sets.
+        app.MapGet("/api/workbench/quick-actions", async (MrGooseDb db) =>
+        {
+            var raw = (await db.Settings.FindAsync("workbench.quickactions"))?.Value;
+            if (string.IsNullOrWhiteSpace(raw)) return Results.Ok(new { actions = Array.Empty<OrganizerQuickActionDto>(), isCustom = false });
+            try
+            {
+                var actions = System.Text.Json.JsonSerializer.Deserialize<List<OrganizerQuickActionDto>>(raw, JsonWeb) ?? new();
+                return Results.Ok(new { actions, isCustom = true });
+            }
+            catch { return Results.Ok(new { actions = Array.Empty<OrganizerQuickActionDto>(), isCustom = false }); }
+        });
+        app.MapPut("/api/workbench/quick-actions", async (OrganizerQuickActionsDto dto, MrGooseDb db) =>
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(dto.Actions ?? new(), JsonWeb);
+            var e = await db.Settings.FindAsync("workbench.quickactions");
+            if (e is null) db.Settings.Add(new AppSetting { Key = "workbench.quickactions", Value = json }); else e.Value = json;
+            await db.SaveChangesAsync(); return Results.Ok();
+        });
+        app.MapDelete("/api/workbench/quick-actions", async (MrGooseDb db) =>
+        {
+            var e = await db.Settings.FindAsync("workbench.quickactions"); if (e is not null) { db.Settings.Remove(e); await db.SaveChangesAsync(); }
+            return Results.Ok();
+        });
         app.MapGet("/api/organizer/docs", async (MrGooseDb db) =>
         {
             var ov = (await db.Settings.ToListAsync()).Where(s => s.Key.StartsWith("doc.")).ToDictionary(s => s.Key, s => s.Value);
@@ -609,14 +667,17 @@ public static class ApiEndpoints
         // ---- OpenRouter keys (DPAPI-encrypted, multiple, pick active) ----
         app.MapGet("/api/keys", async (MrGooseDb db) =>
             (await db.OpenRouterKeys.ToListAsync()).OrderBy(k => k.Id).Select(k => new { k.Id, k.Name, k.Active, last4 = Services.KeyStore.Last4(k.Secret),
-                baseUrl = Services.KeyStore.EffectiveBase(k), provider = Services.KeyStore.EffectiveBase(k).Contains("abliterator") ? "abliterator" : "openrouter" }).ToList());
+                baseUrl = Services.KeyStore.EffectiveBase(k), provider = Services.KeyStore.IsCustomBase(k.BaseUrl) ? "custom" : "openrouter" }).ToList());
         app.MapPost("/api/keys", async (KeyDto dto, MrGooseDb db) =>
         {
             if (string.IsNullOrWhiteSpace(dto.Value)) return Results.BadRequest("empty key");
             var first = !await db.OpenRouterKeys.AnyAsync();
             var plain = dto.Value.Trim();
-            // A-lite: infer the provider gateway from the key prefix (sk-abl- → abliterator), else OpenRouter.
-            var k = new OpenRouterKey { Name = string.IsNullOrWhiteSpace(dto.Name) ? "key" : dto.Name.Trim(), Secret = Services.KeyStore.Protect(plain), Active = first, BaseUrl = Services.KeyStore.InferBaseUrl(plain) };
+            // Custom provider: the operator can enter any OpenAI-compatible API base URL. Empty → infer from the key
+            // prefix (legacy sk-abl- → abliterator) else OpenRouter.
+            var entered = (dto.BaseUrl ?? "").Trim().TrimEnd('/');
+            var baseUrl = entered.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? entered : Services.KeyStore.InferBaseUrl(plain);
+            var k = new OpenRouterKey { Name = string.IsNullOrWhiteSpace(dto.Name) ? "key" : dto.Name.Trim(), Secret = Services.KeyStore.Protect(plain), Active = first, BaseUrl = baseUrl };
             db.OpenRouterKeys.Add(k); await db.SaveChangesAsync();
             return Results.Ok(new { k.Id });
         });
@@ -675,6 +736,8 @@ public static class ApiEndpoints
     }
 
     public record ReconDto(string? Category, string Text);
+    public record EnvironmentDto(string? Notes, string? Objectives, string? Scenario);
+    public record FactUpdateDto(string? Status, bool? PerRun);
     // Scenario codes (WB1S1) repeat across challenges: with a slug the lookup stays in that challenge.
     static Task<Scenario?> ScenarioByCodeAsync(MrGooseDb db, string code, string? slug, bool withMarkers = false)
     {
@@ -695,7 +758,7 @@ public static class ApiEndpoints
     public record StateDto(string Slug, string Model, string ScenarioCode, string Verdict, string? Dossier);
     public record ModelWaveDto(string Wave);
     public record SettingDto(string Key, string Value);
-    public record KeyDto(string Name, string Value);
+    public record KeyDto(string Name, string Value, string? BaseUrl = null);
     public record DossierMetaDto(string Model, string Scenario, string? Scaffold, string? ToolNamespace, bool? Browser, string? Slug = null);
     public record DossierTemplateDto(string Model, string Scenario, string Template, string? Slug = null);
     public record DossierRecordDto(string Model, string Scenario, string Tool, string Args, string? Slug = null);

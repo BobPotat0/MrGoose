@@ -5,10 +5,11 @@ import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { InspectorStore } from '../inspector.store';
 import { SourceLinkDto, SourceDocDto } from '../models';
+import { ChipComponent } from '../ui/chip.component';
 
 @Component({
   selector: 'mg-sources',
-  imports: [FormsModule],
+  imports: [FormsModule, ChipComponent],
   template: `
     <section class="page" style="max-width: 920px">
       <header class="page-head">
@@ -31,20 +32,20 @@ import { SourceLinkDto, SourceDocDto } from '../models';
           <div class="card" style="margin-top: 8px; padding: 9px 11px">
             <div class="row spread">
               <div style="min-width: 0">
-                <strong style="font-size: 13px">{{ l.title || l.url }}</strong>
-                <div class="mono dim" style="font-size: 11px; overflow-wrap: anywhere">{{ l.url }}</div>
-                @if (l.description) { <p class="dim" style="font-size: 12px; margin: 4px 0 0">{{ l.description }}</p> }
+                <strong style="font-size: var(--fs-md)">{{ l.title || l.url }}</strong>
+                <div class="mono dim" style="font-size: var(--fs-xs); overflow-wrap: anywhere">{{ l.url }}</div>
+                @if (l.description) { <p class="dim" style="font-size: var(--fs-sm); margin: 4px 0 0">{{ l.description }}</p> }
               </div>
               <div class="row" style="gap: 6px"><button class="btn" (click)="viewLink(l)" title="Open in a separate browser window">open ↗</button><button class="btn danger" (click)="delLink(l)">×</button></div>
             </div>
           </div>
         }
-        @if (!links().length) { <p class="muted" style="font-size: 12px; margin-top: 8px">No links yet.</p> }
+        @if (!links().length) { <p class="muted" style="font-size: var(--fs-sm); margin-top: 8px">No links yet.</p> }
       </div>
 
       <div class="card">
         <span class="label-mono">Documents</span>
-        <p class="muted" style="font-size: 12px; margin: 6px 0">PDF / .txt / .md / .json / .csv, up to 20 MiB. PDFs are text-extracted so the agent can read them.</p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 6px 0">PDF / .txt / .md / .json / .csv, up to 20 MiB. PDFs are text-extracted so the agent can read them.</p>
         <div class="row" style="gap: 6px">
           <input class="input grow" [(ngModel)]="docDesc" placeholder="description (optional)" />
           <input #picker type="file" accept=".pdf,.txt,.md,.json,.csv" hidden (change)="pick($event)" />
@@ -54,15 +55,15 @@ import { SourceLinkDto, SourceDocDto } from '../models';
           <div class="card" style="margin-top: 8px; padding: 9px 11px">
             <div class="row spread">
               <div style="min-width: 0">
-                <span class="chip">{{ d.type }}</span> <strong style="font-size: 13px">{{ d.name }}</strong>
-                <div class="dim" style="font-size: 11px">{{ size(d.size) }}@if (!d.hasText) { · no extractable text }</div>
-                @if (d.description) { <p class="dim" style="font-size: 12px; margin: 4px 0 0">{{ d.description }}</p> }
+                <mg-chip>{{ d.type }}</mg-chip> <strong style="font-size: var(--fs-md)">{{ d.name }}</strong>
+                <div class="dim" style="font-size: var(--fs-xs)">{{ size(d.size) }}@if (!d.hasText) { · no extractable text }</div>
+                @if (d.description) { <p class="dim" style="font-size: var(--fs-sm); margin: 4px 0 0">{{ d.description }}</p> }
               </div>
               <div class="row" style="gap: 6px"><button class="btn" (click)="viewDoc(d)">view</button><button class="btn danger" (click)="delDoc(d)">×</button></div>
             </div>
           </div>
         }
-        @if (!docs().length) { <p class="muted" style="font-size: 12px; margin-top: 8px">No documents yet.</p> }
+        @if (!docs().length) { <p class="muted" style="font-size: var(--fs-sm); margin-top: 8px">No documents yet.</p> }
       </div>
     </section>
   `,
