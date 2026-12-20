@@ -134,10 +134,9 @@ The stack is Electron, Angular and an ASP.NET Core (.NET 10) backend with SQLite
 
 Found a bug or have an idea for a feature? Come say hi on the [Mr Goose Discord](https://discord.gg/dKuH6qms5y). Issues and pull requests on GitHub are welcome too.
 
-## Known limits
+## Known limit
 
 - The apps aren't code-signed yet. On macOS that also means no automatic updates, and the Mac builds haven't been tried on a real Mac for this release.
-- Launch results are not read back into the agent yet; they stay on the Arena page.
 
 ---
 
