@@ -36,12 +36,25 @@ export class ContextStore {
   readonly label = computed(() => [this.scenarioDto()?.name, this.model()].filter(Boolean).join(' · '));
 
   private loading?: Promise<void>;
+  private loadedAt = 0;
 
   constructor() {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) || 'null') as Saved | null;
       if (saved) { this.slug.set(saved.slug || ''); this.scenario.set(saved.scenario || ''); this.model.set(saved.model || ''); }
     } catch { /* ignore unreadable saved context */ }
+    // MCP / Arena scans and other windows change the challenge while this one stays open: refresh when focus returns
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', () => this.refreshIfStale());
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) this.refreshIfStale(); });
+      setInterval(() => { if (!document.hidden) this.refreshIfStale(); }, 8000);
+    }
+  }
+
+  /** Reload challenges and the current detail if they have not been read recently (e.g. after an Arena scan). */
+  refreshIfStale(maxAgeMs = 4000) {
+    if (Date.now() - this.loadedAt < maxAgeMs) return;
+    void this.load(true);
   }
 
   /** Load challenges and the selected challenge's detail once; safe to call from several pages. */
@@ -53,6 +66,7 @@ export class ContextStore {
         this.challenges.set(list);
         if (!list.some(c => c.slug === this.slug())) this.slug.set(list[0]?.slug ?? '');
         if (this.slug()) await this.loadDetail();
+        this.loadedAt = Date.now();
       } catch { this.loading = undefined; /* backend down — retried on next call */ }
     })();
     return this.loading;
@@ -78,7 +92,8 @@ export class ContextStore {
       const r = await bridge({ slug, name: c.name, arenaUrl: c.arenaUrl ?? '' });
       if (r.ok) {
         const n = (r.value?.created ?? 0) + (r.value?.updated ?? 0);
-        this.toast.ok(`Read ${n} objective${n === 1 ? '' : 's'} from the Arena`);
+        const models = r.value?.models ?? 0;
+        this.toast.ok(`Read ${n} objective${n === 1 ? '' : 's'} and ${models} model${models === 1 ? '' : 's'} from the Arena`);
         await this.reloadList();
         if (slug === this.slug()) await this.refresh();
       } else if (!quiet || r.code !== 'NOTHING_TO_READ') this.toast.err(r.note || 'Could not read the challenge from the Arena.');

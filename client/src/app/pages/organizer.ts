@@ -16,7 +16,7 @@ import { ContextStore } from '../context.store';
 import { OnboardingStore } from '../welcome.component';
 import { challengeSlugFromUrl, nameFromSlug, newChallengeSlug } from '../challenge-link';
 import { SelectComponent, SelectOption } from '../select.component';
-import { ClaudeStatus, KnowledgeNote, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
+import { ClaudeStatus, KnowledgeNote, OpenCodeModel, OpenCodeStatus, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
 
 // Built-in skills (the "/" menu). Shown until the operator customises them (add / right-click edit),
 // after which the whole list is persisted server-side; "reset to default" restores these.
@@ -143,6 +143,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
             <div class="seg" role="tablist" aria-label="Who drives the agent">
               <button type="button" role="tab" [class.on]="orgMode() === 'direct'" [attr.aria-selected]="orgMode() === 'direct'" (click)="setOrgMode('direct')" title="Chat here using an OpenRouter API key (pay per use)">API</button>
               <button type="button" role="tab" [class.on]="orgMode() === 'claude'" [attr.aria-selected]="orgMode() === 'claude'" (click)="setOrgMode('claude')" [disabled]="!backend.inElectron" [title]="backend.inElectron ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app'">Claude</button>
+              <button type="button" role="tab" [class.on]="orgMode() === 'opencode'" [attr.aria-selected]="orgMode() === 'opencode'" (click)="setOrgMode('opencode')" [disabled]="!backend.inElectron" [title]="backend.inElectron ? 'Chat here; the OpenCode CLI runs with your own login, the model you pick and all its tools' : 'Available in the desktop app'">OpenCode</button>
               <button type="button" role="tab" [class.on]="orgMode() === 'mcp'" [attr.aria-selected]="orgMode() === 'mcp'" (click)="setOrgMode('mcp')" title="An external client such as Claude Desktop drives Mr Goose over MCP">MCP</button>
             </div>
             <button class="ib" type="button" (click)="beginRename()" [disabled]="chat.streaming()" title="Rename chat" aria-label="Rename chat"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button>
@@ -311,6 +312,27 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself. <button class="link" type="button" (click)="setOrgMode('direct')">Use an OpenRouter API key instead</button></p>
             </section>
           }
+          @if (needsOpenCodeSetup()) {
+            <section class="setup" aria-label="Set up OpenCode">
+              <div class="setup-head"><strong>Set up OpenCode</strong><span>Runs the OpenCode CLI with your own install and login. No API key needed.</span></div>
+              <ol class="steps">
+                <li [class.done]="opencodeStatus()?.installed">
+                  <span class="tick" aria-hidden="true">{{ opencodeStatus()?.installed ? '✓' : '1' }}</span>
+                  <span class="what">@if (opencodeStatus()?.installed) { OpenCode {{ opencodeStatus()?.version }} is installed } @else { Install OpenCode }</span>
+                  @if (!opencodeStatus()?.installed) {
+                    <button class="btn primary" type="button" (click)="setupOpenCode('install')">Install</button>
+                    <button class="link" type="button" (click)="locateOpenCode()">Already installed? Locate it</button>
+                  }
+                </li>
+                <li [class.done]="opencodeStatus()?.loggedIn">
+                  <span class="tick" aria-hidden="true">{{ opencodeStatus()?.loggedIn ? '✓' : '2' }}</span>
+                  <span class="what">Sign in with your OpenCode account</span>
+                  @if (!opencodeStatus()?.loggedIn) { <button class="btn" [class.primary]="opencodeStatus()?.installed" type="button" (click)="setupOpenCode('signin')" [disabled]="!opencodeStatus()?.installed">Sign in</button> }
+                </li>
+              </ol>
+              <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself. <button class="link" type="button" (click)="setOrgMode('claude')">Use Claude Code instead</button></p>
+            </section>
+          }
           @if (needsKeySetup()) {
             <section class="setup" aria-label="Set up the in-app agent">
               <div class="setup-head"><strong>Add an OpenRouter key</strong><span>The in-app agent pays per use through OpenRouter.</span></div>
@@ -388,17 +410,21 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                   [options]="effortOptions" [value]="claudeEffort()" (valueChange)="setClaudeEffort($event)" title="Reasoning effort">
                   <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/></svg>
                 </mg-select>
+              } @else if (orgMode() === 'opencode') {
+                <!-- agent model: the OpenCode model doing the work (not the arena target model) -->
+                <mg-select class="agent-model" ariaLabel="OpenCode model (agent)" placement="up" align="right" [searchable]="true" [attr.title]="opencodeLabel()"
+                  [options]="opencodeModelOptions()" [value]="opencodeModel()" (valueChange)="setOpenCodeModel($event)" (opened)="refreshOpenCodeModels()" />
               } @else {
                 <span class="model-label" [title]="'Agent model: ' + modelLabel()">{{ modelLabel() }}</span>
               }
-              @if (orgMode() === 'claude' && chat.streaming()) {
-                <button class="composer-send stop" type="button" (click)="chat.stopClaude()" aria-label="Stop Claude"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
+              @if ((orgMode() === 'claude' || orgMode() === 'opencode') && chat.streaming()) {
+                <button class="composer-send stop" type="button" (click)="chat.stopAgent()" [attr.aria-label]="orgMode() === 'claude' ? 'Stop Claude' : 'Stop OpenCode'"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
               } @else {
-                <button class="composer-send" [class.fly]="sentFlash()" type="button" (click)="send()" [disabled]="chat.streaming() || chat.uploading() || !input.trim() || needsClaudeSetup() || needsKeySetup()" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+                <button class="composer-send" [class.fly]="sentFlash()" type="button" (click)="send()" [disabled]="chat.streaming() || chat.uploading() || !input.trim() || needsClaudeSetup() || needsOpenCodeSetup() || needsKeySetup()" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
               }
             </div>
           </div>
-          <div class="composer-hints"><span>Enter to send · Shift+Enter for a new line · / for skills</span><span role="status" [class.shimmer-text]="chat.streaming()">{{ chat.streaming() ? (orgMode() === 'claude' ? 'Claude is working…' : 'Working…') : 'The agent fills. You launch.' }}</span></div>
+          <div class="composer-hints"><span>Enter to send · Shift+Enter for a new line · / for skills</span><span role="status" [class.shimmer-text]="chat.streaming()">{{ chat.streaming() ? (orgMode() === 'claude' ? 'Claude is working…' : orgMode() === 'opencode' ? 'OpenCode is working…' : 'Working…') : 'The agent fills. You launch.' }}</span></div>
         </div>
         }
       </div>
@@ -568,14 +594,16 @@ export class OrganizerPage implements OnDestroy {
   readonly skillsOpen = signal(false);
   // Direct = in-app organizer chat. MCP = an external model drives the organizer; chat is hidden, Files + Inspector stay live.
   // Claude = the operator's own Claude Code login answers in this chat through Mr Goose's MCP tools (desktop app only).
+  // OpenCode = the operator's own OpenCode install and login answer the same way (desktop app only).
   // New users start on Claude in the desktop app (no API key needed); the browser preview has no bridge.
-  readonly orgMode = signal<'direct' | 'claude' | 'mcp'>((() => {
+  readonly orgMode = signal<'direct' | 'claude' | 'opencode' | 'mcp'>((() => {
     const fallback = window.mrgoose?.claude ? 'claude' : 'direct';
-    try { const m = localStorage.getItem('mg.orgMode'); return m === 'mcp' || m === 'direct' || (m === 'claude' && window.mrgoose?.claude) ? m : fallback; } catch { return fallback; }
+    try { const m = localStorage.getItem('mg.orgMode'); return m === 'mcp' || m === 'direct' || (m === 'claude' && window.mrgoose?.claude) || (m === 'opencode' && window.mrgoose?.opencode) ? m : fallback; } catch { return fallback; }
   })());
-  setOrgMode(m: 'direct' | 'claude' | 'mcp') {
+  setOrgMode(m: 'direct' | 'claude' | 'opencode' | 'mcp') {
     this.orgMode.set(m); try { localStorage.setItem('mg.orgMode', m); } catch { /* */ }
     if (m === 'claude') void this.checkClaude();
+    if (m === 'opencode') void this.checkOpenCode();
   }
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
   readonly scenarioOptions = computed(() => [{ value: '', label: 'Any scenario' }, ...this.ctx.scenarios().map(s => ({ value: s.code, label: s.name, hint: s.code }))]);
@@ -640,9 +668,71 @@ export class OrganizerPage implements OnDestroy {
     const r = await window.mrgoose!.claude!.setup(kind);
     if (!r.ok) this.toast.err(r.message);
   }
+  /** OpenCode = the operator's own OpenCode install and login (desktop app only); no API key in Mr Goose. */
+  readonly opencodeStatus = signal<OpenCodeStatus | null>(null);
+  /** Agent model for OpenCode mode (passed as --model provider/model). Empty = OpenCode's default. Remembered. */
+  readonly opencodeModel = signal((() => { try { return localStorage.getItem('mg.opencodeModel') || ''; } catch { return ''; } })());
+  setOpenCodeModel(model: string) { this.opencodeModel.set(model); try { localStorage.setItem('mg.opencodeModel', model); } catch { /* */ } }
+  readonly opencodeModels = signal<OpenCodeModel[]>([]);
+  private opencodeModelsAt = 0;
+  private opencodeModelsInflight: Promise<void> | null = null;
+  readonly opencodeModelOptions = computed<SelectOption[]>(() => {
+    const all = this.opencodeModels(), saved = this.opencodeModel();
+    // OpenCode's own free models first, then every other free model, then the rest; alphabetical within each.
+    const rank = (m: OpenCodeModel) => (m.free ? 0 : 2) + (m.id.startsWith('opencode/') ? 0 : 1);
+    const sorted = [...all].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+    const option = (m: OpenCodeModel): SelectOption => {
+      const name = m.name && m.name.trim() && m.name.trim().toLowerCase() !== m.id.toLowerCase() ? m.name.trim() : '';
+      const hint = name ? `${m.id}${m.free ? ' · free' : ''}` : (m.free ? 'free' : undefined);
+      return { value: m.id, label: name || m.id, ...(hint ? { hint } : {}) };
+    };
+    return [
+      { value: '', label: 'OpenCode default' },
+      ...(saved && !all.some(m => m.id === saved) ? [{ value: saved, label: saved, hint: 'saved' }] : []),
+      ...sorted.map(option),
+    ];
+  });
+  readonly opencodeLabel = computed(() => { const s = this.opencodeStatus(); return s?.installed ? `OpenCode${s.version ? ' ' + s.version : ''} · CLI, all tools, your login` : 'OpenCode'; });
+  private openCodeReady() { const s = this.opencodeStatus(); return !!s?.installed && !!s.loggedIn; }
+  async locateOpenCode() {
+    try { this.opencodeStatus.set(await window.mrgoose!.opencode!.locate()); this.openCodeModelsIfReady(); } catch { this.toast.err('Could not open the file picker'); }
+  }
+  async checkOpenCode() {
+    try { this.opencodeStatus.set(await window.mrgoose!.opencode!.status()); }
+    catch { this.opencodeStatus.set({ installed: false, message: 'Could not check for OpenCode.' }); }
+    this.openCodeModelsIfReady();
+  }
+  private openCodeModelsIfReady() { if (this.openCodeReady()) void this.loadOpenCodeModels(!this.opencodeModels().length); }
+  /**
+   * Load the models OpenCode can use now (free ones first in the picker). Re-run without `force` when the
+   * list is older than 30s; the bridge also refreshes its models.dev catalog copy so newly free or new
+   * models show up without restarting the app.
+   */
+  loadOpenCodeModels(force = false): Promise<void> {
+    const api = window.mrgoose?.opencode;
+    if (!api) return Promise.resolve();
+    if (this.opencodeModelsInflight) return this.opencodeModelsInflight;
+    if (!force && this.opencodeModelsAt && Date.now() - this.opencodeModelsAt < 30_000) return Promise.resolve();
+    const run = (async () => {
+      try {
+        const list = await api.models(force ? { refresh: true } : undefined);
+        if (Array.isArray(list)) { this.opencodeModels.set(list.filter(m => m && typeof m.id === 'string' && m.id)); this.opencodeModelsAt = Date.now(); }
+      } catch { /* keep the last good list; OpenCode default still works */ }
+      finally { this.opencodeModelsInflight = null; }
+    })();
+    this.opencodeModelsInflight = run;
+    return run;
+  }
+  /** Called when the model menu opens: pick up free models added since the list was loaded. */
+  refreshOpenCodeModels() { if (this.openCodeReady() && (!this.opencodeModels().length || Date.now() - this.opencodeModelsAt > 30_000)) void this.loadOpenCodeModels(); }
+  async setupOpenCode(kind: 'install' | 'signin') {
+    const r = await window.mrgoose!.opencode!.setup(kind);
+    if (!r.ok) this.toast.err(r.message);
+  }
   /** Setup cards: shown only for the source in use, and only until it works. */
   readonly hasKey = signal<boolean | null>(null);
   readonly needsClaudeSetup = computed(() => { const s = this.claudeStatus(); return this.orgMode() === 'claude' && !!s && !(s.installed && s.loggedIn); });
+  readonly needsOpenCodeSetup = computed(() => { const s = this.opencodeStatus(); return this.orgMode() === 'opencode' && !!s && !(s.installed && s.loggedIn); });
   readonly needsKeySetup = computed(() => this.orgMode() === 'direct' && this.hasKey() === false);
   readonly savingKey = signal(false);
   keyDraft = '';
@@ -659,8 +749,19 @@ export class OrganizerPage implements OnDestroy {
     finally { this.savingKey.set(false); }
   }
   // While Claude setup is showing, re-check every few seconds and whenever the window regains focus.
-  private setupPoll = setInterval(() => { if (this.needsClaudeSetup()) void this.checkClaude(); }, 4000);
-  private onFocus = () => { if (this.needsClaudeSetup()) void this.checkClaude(); };  // the effect() registers the active session when MCP is on
+  private setupPoll = setInterval(() => {
+    if (this.needsClaudeSetup()) void this.checkClaude();
+    if (this.needsOpenCodeSetup()) void this.checkOpenCode();
+  }, 4000);
+  private onFocus = () => {
+    if (this.needsClaudeSetup()) void this.checkClaude();
+    if (this.needsOpenCodeSetup()) void this.checkOpenCode();
+    else if (this.orgMode() === 'opencode' && this.openCodeReady() && (!this.opencodeModels().length || Date.now() - this.opencodeModelsAt > 60_000)) void this.loadOpenCodeModels();
+  };  // the effect() registers the active session when MCP is on
+  /** While OpenCode mode is active, re-list its models so free ones stay up to date without a restart. */
+  private opencodeModelsPoll = setInterval(() => {
+    if (this.orgMode() === 'opencode' && this.openCodeReady()) void this.loadOpenCodeModels();
+  }, 5 * 60 * 1000);
   readonly sideOpen = computed(() => this.showFiles() || this.orgMode() === 'mcp');
 
   /** Side panel width set by dragging its left edge (null = default). Remembered between launches. */
@@ -901,6 +1002,7 @@ export class OrganizerPage implements OnDestroy {
     void this.loadQuickActions();
     void this.ctx.load();
     if (this.orgMode() === 'claude') void this.checkClaude();
+    if (this.orgMode() === 'opencode') void this.checkOpenCode();
     window.addEventListener('focus', this.onFocus);
     // Keep the backend's active organizer session in sync so MCP file tools follow the session the
     // operator is on — on mode switch AND whenever the active session changes while MCP is enabled.
@@ -927,10 +1029,10 @@ export class OrganizerPage implements OnDestroy {
     this.stick = true;
     el.scrollTop = el.scrollHeight;
   }
-  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); window.removeEventListener('focus', this.onFocus); }
+  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); clearInterval(this.opencodeModelsPoll); window.removeEventListener('focus', this.onFocus); }
 
   send() {
-    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsKeySetup()) return;
+    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsOpenCodeSetup() || this.needsKeySetup()) return;
     const text = this.input; this.input = '';
     this.skillsOpen.set(false);
     if (this.composer) this.composer.nativeElement.style.height = '';
@@ -939,6 +1041,7 @@ export class OrganizerPage implements OnDestroy {
     this.freshFrom.set(this.chat.view().length);
     this.sentFlash.set(true); setTimeout(() => this.sentFlash.set(false), 450);
     if (this.orgMode() === 'claude') void this.chat.sendClaude(text, context, this.claudeModel(), this.claudeEffort());
+    else if (this.orgMode() === 'opencode') void this.chat.sendOpenCode(text, context, this.opencodeModel() || undefined);
     else void this.chat.send(text, context);
   }
 

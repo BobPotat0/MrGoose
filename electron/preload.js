@@ -29,6 +29,17 @@ contextBridge.exposeInMainWorld('mrgoose', {
     setup: (kind) => ipcRenderer.invoke('mrgoose:claude:setup', { kind }),
     onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:claude:event', listener); return () => ipcRenderer.removeListener('mrgoose:claude:event', listener); },
   },
+  // Chat through the operator's own OpenCode install and login. Same rail as Claude Code: OpenCode only
+  // gets Mr Goose's MCP tools, and the prompt travels over stdin in main.
+  opencode: {
+    status: () => ipcRenderer.invoke('mrgoose:opencode:status'),
+    models: (options) => ipcRenderer.invoke('mrgoose:opencode:models', { refresh: options?.refresh === true }),
+    send: (request) => ipcRenderer.invoke('mrgoose:opencode:send', request),
+    cancel: (requestId) => ipcRenderer.invoke('mrgoose:opencode:cancel', { requestId }),
+    locate: () => ipcRenderer.invoke('mrgoose:opencode:locate'),
+    setup: (kind) => ipcRenderer.invoke('mrgoose:opencode:setup', { kind }),
+    onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:opencode:event', listener); return () => ipcRenderer.removeListener('mrgoose:opencode:event', listener); },
+  },
   // "Delete X?" cards: an agent's tool that removes data waits for the operator's answer
   confirm: {
     onAsk: (callback) => { const listener = (_event, card) => callback(card); ipcRenderer.on('mrgoose:confirm:ask', listener); return () => ipcRenderer.removeListener('mrgoose:confirm:ask', listener); },

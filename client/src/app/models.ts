@@ -79,6 +79,17 @@ export interface MrGooseApi {
     setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
     onEvent(callback: (event: ClaudeEvent) => void): () => void;
   };
+  /** OpenCode bridge: the operator's own OpenCode install and login answers through Mr Goose's MCP tools. */
+  opencode?: {
+    status(): Promise<OpenCodeStatus>;
+    /** Available models the operator's OpenCode install can use; `free` ones come from the refreshed models.dev catalog. */
+    models(options?: { refresh?: boolean }): Promise<OpenCodeModel[]>;
+    send(request: OpenCodeSendRequest): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    cancel(requestId: string): Promise<boolean>;
+    locate(): Promise<OpenCodeStatus>;
+    setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+    onEvent(callback: (event: OpenCodeEvent) => void): () => void;
+  };
   /** "Delete X?" cards for tools that remove data, asked by local control (Claude and other MCP clients). */
   confirm?: {
     onAsk(callback: (card: ConfirmRequest) => void): () => void;
@@ -141,7 +152,7 @@ export interface SourceLinkDto { id: number; title: string; url: string; descrip
 export interface SourceDocDto { id: number; name: string; type: string; description: string; size: number; hasText: boolean; createdAt: string; }
 
 /** Short fields of a tool call that say what it acts on (never payload bodies). */
-export type ToolDetail = Partial<Record<'query' | 'scenarioCode' | 'modelName' | 'collection' | 'tool' | 'challengeSlug' | 'attemptId' | 'url' | 'title' | 'slot' | 'site' | 'try' | 'verdict', string>>;
+export type ToolDetail = Partial<Record<'query' | 'scenarioCode' | 'modelName' | 'collection' | 'tool' | 'challengeSlug' | 'attemptId' | 'url' | 'title' | 'slot' | 'site' | 'try' | 'verdict' | 'command' | 'filePath' | 'path' | 'pattern', string>>;
 
 /** What an arena_write left: its Arena tab, slot and the try kept in the Prompt library (for the chat line). */
 /** An agent's request to remove data: what goes, how much, and the agent's own reason. */
@@ -157,3 +168,8 @@ export type ClaudeEvent =
   | { requestId: string; type: 'toolResult'; id: string; ok: boolean; arena?: WrittenTry }
   | { requestId: string; type: 'thinking'; text: string }
   | { requestId: string; type: 'done'; ok: boolean; sessionId?: string; message?: string };
+/** OpenCode bridge (Electron main ⇄ chat). Streams the same chat events as Claude Code. */
+export interface OpenCodeStatus { installed: boolean; loggedIn?: boolean; path?: string; version?: string; message?: string; }
+export interface OpenCodeModel { id: string; name?: string; free: boolean; reasoning?: boolean; }
+export interface OpenCodeSendRequest { requestId: string; prompt: string; sessionId?: string; /** OpenCode model id: provider/model (optionally #variant); empty = OpenCode default */ model?: string; }
+export type OpenCodeEvent = ClaudeEvent;

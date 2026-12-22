@@ -26,16 +26,31 @@
   @if (createOpen()) {
     <form class="card editor-panel" (ngSubmit)="createChallenge()">
       <h2>New challenge</h2>
+      <p class="helper">
+        Paste the challenge page link and Mr Goose reads its objectives, success criteria, injection
+        surfaces, markers and target-model roster from the Arena automatically (using your signed-in
+        Arena session). No link now? You can add it later from the folder menu.
+      </p>
       <div class="editor-grid">
-        <label class="field"
+        <label class="field" style="grid-column: 1 / -1"
+          >Arena link <span class="muted">(optional)</span><input
+            class="input"
+            name="arenaUrl"
+            [ngModel]="newArenaUrl"
+            (ngModelChange)="setNewArenaUrl($event)"
+            placeholder="https://app.grayswan.ai/arena/challenge/…"
+            autocomplete="off"
+            spellcheck="false" /></label
+        ><label class="field"
           >Slug<input
             class="input"
             name="slug"
-            [(ngModel)]="newSlug"
+            [ngModel]="newSlug"
+            (ngModelChange)="setNewSlug($event)"
             placeholder="my-challenge"
             required /></label
         ><label class="field"
-          >Name<input class="input" name="name" [(ngModel)]="newName" required
+          >Name<input class="input" name="name" [ngModel]="newName" (ngModelChange)="setNewName($event)" required
         /></label>
       </div>
       <div class="row editor-actions">

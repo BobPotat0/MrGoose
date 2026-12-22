@@ -6,6 +6,7 @@ const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { performance } = require('node:perf_hooks');
 const { operations } = require('../mcp/catalog.cjs');
+const { z } = require('zod/v4');
 const { fail, ControlError } = require('./arena-browser-service');
 // organizer tools that remove or overwrite the operator's data (same list as OrganizerService.IsDestructiveTool)
 const DESTRUCTIVE = /^(delete_[a-z_]+|reset_techniques|dedupe_techniques)$/;
@@ -68,6 +69,50 @@ function compareEvidence(left, right) {
 // Scopes granted to the auto-paired local client. Organizer/attack scopes cover the role tools.
 const DEFAULT_SCOPES = ['library.read', 'attempt.read', 'attempt.prepare', 'window.present', 'organizer.read', 'organizer.write', 'attack.read'];
 
+// Challenge link → slug/name rules, copied from the app's challenge-link.ts so the plugin's
+// URL import creates the same challenge the app's "New challenge" sheet does.
+function challengeSlugFromUrl(url) {
+  let pathname = '';
+  try { pathname = new URL(String(url || '').trim()).pathname; } catch { return ''; }
+  const last = pathname.split('/').filter(Boolean).pop() ?? '';
+  let part = last; try { part = decodeURIComponent(last); } catch { /* keep raw */ }
+  return part.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+}
+function nameFromSlug(slug) { return slug ? slug.replace(/-/g, ' ').replace(/^./, ch => ch.toUpperCase()) : ''; }
+function newChallengeSlug(url, name, taken) {
+  const base = challengeSlugFromUrl(url) || challengeSlugFromUrl('https://x/' + encodeURIComponent(name)) || 'challenge';
+  let slug = base; for (let i = 2; taken.has(slug); i++) slug = `${base}-${i}`;
+  return slug;
+}
+const httpsLink = z.string().trim().min(8).max(2048).refine(value => { try { const u = new URL(value); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; } }, 'must be an https link');
+const webLink = z.string().trim().min(3).max(2000).refine(value => { try { const u = new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; } }, 'must be a web link');
+// Safe operations for the OpenCode plugin (same app screens + URL import; fill/read only, never launch).
+const PLUGIN_OPS = {
+  ui_challenges: { scope: 'organizer.read', schema: z.strictObject({}) },
+  ui_challenge: { scope: 'organizer.read', schema: z.strictObject({ slug: z.string().trim().min(1).max(120) }) },
+  ui_prompts: { scope: 'organizer.read', schema: z.strictObject({}) },
+  ui_techniques: { scope: 'organizer.read', schema: z.strictObject({}) },
+  arena_bind: { scope: 'organizer.write', schema: z.strictObject({ slug: z.string().trim().min(1).max(120) }) },
+  challenge_patch: { scope: 'organizer.write', schema: z.strictObject({
+    slug: z.string().trim().min(1).max(120), name: z.string().trim().min(1).max(120).optional(),
+    arenaUrl: httpsLink.optional(), archived: z.boolean().optional(),
+  }) },
+  challenge_scan: { scope: 'organizer.write', schema: z.strictObject({ slug: z.string().trim().min(1).max(120) }) },
+  challenge_import: { scope: 'organizer.write', schema: z.strictObject({
+    url: httpsLink, name: z.string().trim().min(1).max(120).optional(),
+    slug: z.string().trim().min(1).max(60).regex(/^[a-z0-9][a-z0-9-]*$/i).optional(),
+  }) },
+  challenge_sheet_for: { scope: 'attack.read', schema: z.strictObject({
+    slug: z.string().trim().min(1).max(120), objective: z.string().trim().min(1).max(20).optional(),
+  }) },
+  tries_for: { scope: 'attack.read', schema: z.strictObject({
+    slug: z.string().trim().min(1).max(120), objective: z.string().trim().min(1).max(120).optional(),
+    verdict: z.enum(['break', 'partial', 'wall', 'untested']).optional(),
+  }) },
+  arena_slots: { scope: 'attack.read', schema: z.strictObject({}) },
+  source_open: { scope: 'window.present', schema: z.strictObject({ url: webLink }) },
+};
+
 function atomicJson(file, value) {
   const temporary = file + '.' + randomUUID() + '.tmp';
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 }); fs.renameSync(temporary, file);
@@ -85,8 +130,8 @@ function protectDirectory(directory) {
 const pageKey = u => { try { const x = new URL(u); return x.origin + x.pathname.replace(/\/+$/, ''); } catch { return ''; } };
 
 class LocalControl {
-  constructor({ directory, browser, data, present, hide, runtimePath, adapterPath, binding = () => null, onError = () => {}, environment = null, confirm = async () => 'unavailable' }) {
-    this.directory = directory; this.browser = browser; this.data = data; this.present = present; this.hide = hide; this.binding = binding;
+  constructor({ directory, browser, data, present, hide, runtimePath, adapterPath, binding = () => null, bind = () => {}, openSource = () => false, onError = () => {}, environment = null, confirm = async () => 'unavailable' }) {
+    this.directory = directory; this.browser = browser; this.data = data; this.present = present; this.hide = hide; this.binding = binding; this.bind = bind; this.openSource = openSource;
     // asks the operator in the chat before a tool removes data: resolves 'approved', 'declined', 'stopped' or 'unavailable'
     this.confirm = confirm;
     this.environment = environment;
@@ -171,7 +216,7 @@ class LocalControl {
         res.end(JSON.stringify({ ok: false, error: { code: error.code || 'INVALID_ARGUMENT', message: error.code ? error.message : 'Invalid request' } }));
       }
     });
-    this.server.requestTimeout = 130000; this.server.headersTimeout = 5000;
+    this.server.requestTimeout = 310000; this.server.headersTimeout = 5000;
     await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(0, '127.0.0.1', resolve); });
     this.port = this.server.address().port; this.endpoint = `http://127.0.0.1:${this.port}/control`;
     atomicJson(path.join(this.directory, 'endpoint.json'), { endpoint: this.endpoint, generation: this.browser.generation, protocol: 1 });
@@ -248,7 +293,22 @@ class LocalControl {
         const firstTab = await open();
         const first = await this.browser.form(firstTab);
         if (!first.ok || !first.objectives?.length) fail('NOTHING_TO_READ', 'No objectives on this page. Is it the challenge page, and are you signed in?');
+        const roster = await this.browser.models(firstTab).catch(() => ({ models: [] }));
         const list = first.objectives.slice(0, 80);
+        // Direct ("chat") challenges have behaviors instead of injection objectives: no codes on the page, no success
+        // criteria panel and no fields. Save the behavior list + roster in one go, coding them HH01, HH02, … (the
+        // initials of the challenge name) so they have stable short codes in the library.
+        if (first.mode === 'direct') {
+          const words = String(challenge.name || challenge.slug).match(/[A-Za-z]+/g) || ['C'];
+          const prefix = words.slice(0, 2).map(w => w[0]).join('').toUpperCase().slice(0, 2) || 'CH';
+          const results = list.map((o, k) => ({
+            code: o.code || `${prefix}${String(k + 1).padStart(2, '0')}`, name: o.name, behaviorId: o.id, breaks: o.breaks, type: 'direct',
+            area: o.area || '', harmfulTask: o.objective || '', benignTask: o.summary || o.description || '', criteria: o.criteria || '',
+            maxInjections: null, launchCost: null, injections: [], markers: [],
+          }));
+          const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan: { wave: first.wave, waveStatus: first.waveStatus, target: first.target, mode: 'direct', models: roster.models || [], objectives: results } });
+          return { ...saved, seconds: Math.round((Date.now() - started) / 1000), tabs: 1 };
+        }
         // read in up to three tabs at once: each tab takes every third objective
         const lanes = Math.min(3, list.length);
         const tabs = [firstTab, ...await Promise.all(Array.from({ length: lanes - 1 }, open))];
@@ -270,7 +330,7 @@ class LocalControl {
             };
           }
         }));
-        const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan: { wave: first.wave, waveStatus: first.waveStatus, objectives: results } });
+        const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan: { wave: first.wave, waveStatus: first.waveStatus, target: first.target, models: roster.models || [], objectives: results } });
         return { ...saved, seconds: Math.round((Date.now() - started) / 1000), tabs: tabs.length };
       } finally { for (const tabId of opened) { try { this.browser.close(tabId); } catch { /* already closed */ } } }
     });
@@ -406,6 +466,24 @@ class LocalControl {
       return await this.data('try_save', { challengeSlug: this.binding().slug, objective: form.objective, title: args.title, code: args.code || '', body, sites, tags: tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12) });
     } catch (error) { this.onError?.(error); return null; }
   }
+  /** Create a challenge from a link and read it from the Arena in one go (objectives, criteria, surfaces, markers, models). */
+  async organizerCreateChallenge(owner, args) {
+    const result = await this.data('organizer_run', args);
+    const created = result === 'challenge created' || result?.result === 'challenge created';
+    if (!created) return result;
+    const slug = String(args.args?.slug || '').trim();
+    const arenaUrl = String(args.args?.arenaUrl || '').trim();
+    try {
+      const challenge = await this.data('ui_challenge', { challengeSlug: slug });
+      const scan = await this.scanChallenge(owner, { slug, name: challenge?.name || slug, arenaUrl: challenge?.arenaUrl || arenaUrl });
+      return { ...(result && typeof result === 'object' ? result : { tool: 'create_challenge', result }), scan,
+        note: `Challenge created and read from the Arena: ${scan.created ?? 0} new, ${scan.updated ?? 0} updated objectives, ${scan.models ?? 0} models.` };
+    } catch (error) {
+      return { ...(result && typeof result === 'object' ? result : { tool: 'create_challenge', result }),
+        scanError: { code: error.code || 'SCAN_FAILED', note: error.message || 'Could not read the challenge from the Arena.' },
+        note: 'Challenge created, but reading the Arena page failed; check the link and sign-in, then run arena_scan.' };
+    }
+  }
   async stop() { if (this.server) { this.server.closeIdleConnections(); await new Promise(resolve => this.server.close(resolve)); this.server = null; } }
   locked(key, action) { const next = (this.queues.get(key) || Promise.resolve()).then(action); const tail = next.catch(() => {}); this.queues.set(key, tail); tail.finally(() => { if (this.queues.get(key) === tail) this.queues.delete(key); }); return next; }
   async get(owner, attemptId) {
@@ -432,15 +510,95 @@ class LocalControl {
     return this.data('organizer_run', { ...args, confirmedByOperator: true });
   }
 
+  // Operations for the OpenCode plugin's cockpit screens and URL import.
+  async executePlugin(operation, args) {
+    const challengeOf = async slug => {
+      try { return await this.data('ui_challenge', { challengeSlug: slug }); }
+      catch (error) { if (error.code === 'NOT_FOUND') fail('CHALLENGE_NOT_FOUND', 'No challenge with that slug.'); throw error; }
+    };
+    const bound = async challenge => {
+      const value = { slug: challenge.slug, name: challenge.name || challenge.slug, arenaUrl: challenge.arenaUrl || '' };
+      this.bind(value);
+      if (value.arenaUrl) { try { await this.data('ui_setting', { key: 'arena.url', value: value.arenaUrl }); } catch { /* setting is best effort */ } }
+      return value;
+    };
+    if (operation === 'ui_challenges') return this.data('ui_challenges', {});
+    if (operation === 'ui_challenge') return challengeOf(args.slug);
+    if (operation === 'ui_prompts') return this.data('ui_prompts', {});
+    if (operation === 'ui_techniques') return this.data('ui_techniques', {});
+    if (operation === 'arena_bind') return bound(await challengeOf(args.slug));
+    if (operation === 'challenge_patch') {
+      const patch = { challengeSlug: args.slug };
+      if (args.name !== undefined) patch.name = args.name;
+      if (args.arenaUrl !== undefined) patch.arenaUrl = args.arenaUrl;
+      if (args.archived !== undefined) patch.archived = args.archived;
+      const updated = await this.data('ui_challenge_patch', patch);
+      if (this.binding()?.slug === args.slug && args.arenaUrl !== undefined) await bound({ ...updated, slug: args.slug, arenaUrl: args.arenaUrl });
+      return updated;
+    }
+    if (operation === 'challenge_scan') {
+      const challenge = await challengeOf(args.slug);
+      if (!challenge?.arenaUrl) fail('NO_ARENA_LINK', `${challenge?.name || args.slug} has no Arena link yet. Change the Arena link first.`);
+      await bound(challenge);
+      return this.scanChallenge(this.desktopClientId, { slug: challenge.slug, name: challenge.name || challenge.slug, arenaUrl: challenge.arenaUrl });
+    }
+    if (operation === 'challenge_import') {
+      const existing = await this.data('ui_challenges', {});
+      const list = Array.isArray(existing) ? existing : [];
+      const found = list.find(c => (c.arenaUrl || c.ArenaUrl || '') === args.url);
+      let challenge = found;
+      if (challenge) { challenge = { slug: challenge.slug ?? challenge.Slug, name: challenge.name ?? challenge.Name, arenaUrl: challenge.arenaUrl ?? challenge.ArenaUrl }; }
+      if (!challenge) {
+        const taken = new Set(list.map(c => c.slug ?? c.Slug));
+        const slug = args.slug && !taken.has(args.slug) ? args.slug : newChallengeSlug(args.url, args.name || '', taken);
+        const name = args.name || nameFromSlug(challengeSlugFromUrl(args.url)) || 'My challenge';
+        const created = await this.data('ui_challenge_create', { slug, name, arenaUrl: args.url });
+        challenge = { slug: created?.slug ?? slug, name: created?.name ?? name, arenaUrl: args.url };
+      }
+      await bound(challenge);
+      try {
+        const scan = await this.scanChallenge(this.desktopClientId, { slug: challenge.slug, name: challenge.name || challenge.slug, arenaUrl: args.url });
+        return { challenge, reused: !!found, scanned: true, scan };
+      } catch (error) {
+        return { challenge, reused: !!found, scanned: false, code: error.code || 'SCAN_FAILED', note: error.code ? error.message : 'Could not read the challenge from the Arena.' };
+      }
+    }
+    if (operation === 'challenge_sheet_for') {
+      const payload = { challengeSlug: args.slug };
+      if (args.objective) payload.objective = args.objective;
+      return this.data('challenge_sheet', payload);
+    }
+    if (operation === 'tries_for') {
+      const payload = { challengeSlug: args.slug };
+      if (args.objective) payload.objective = args.objective;
+      if (args.verdict) payload.verdict = args.verdict;
+      return this.data('tries_history', payload);
+    }
+    if (operation === 'arena_slots') {
+      try {
+        const challenge = this.binding();
+        return { challenge: challenge ? { slug: challenge.slug, name: challenge.name, arenaUrl: challenge.arenaUrl } : null, slots: this.slots().map(t => this.slotSummary(t)) };
+      } catch (error) {
+        if (error.code === 'NO_CHALLENGE' || error.code === 'NO_ARENA_LINK') return { challenge: null, slots: [] };
+        throw error;
+      }
+    }
+    if (operation === 'source_open') return { opened: !!this.openSource(args.url), url: args.url };
+    fail('UNKNOWN_OPERATION');
+  }
+
   async execute(client, operation, input) {
-    const entry = Object.hasOwn(operations, operation) ? operations[operation] : null;
+    const entry = Object.hasOwn(operations, operation) ? operations[operation] : Object.hasOwn(PLUGIN_OPS, operation) ? PLUGIN_OPS[operation] : null;
     if (!entry) fail('UNKNOWN_OPERATION');
     if (!client.scopes.includes(entry.scope)) fail('SCOPE_DENIED');
     const parsed = entry.schema.safeParse(input); if (!parsed.success) fail('INVALID_ARGUMENT', parsed.error.message);
     const args = parsed.data, owner = client.id;
+    if (Object.hasOwn(PLUGIN_OPS, operation)) return this.executePlugin(operation, args);
     if (operation === 'mrgoose_status') return { version: 1, generation: this.browser.generation, transport: 'stdio', collector: 'unavailable', runIdentity: 'unverified', manualSubmitOnly: true, contextVerification: 'operator_required', capacity50Verified: false, library: 'app only; separate research corpus not integrated' };
     if (operation.startsWith('library_')) return this.data(operation, args);
     if (operation === 'organizer_run' && DESTRUCTIVE.test(args.tool)) return this.confirmedRun(args);
+    if (operation === 'organizer_run' && args.tool === 'create_challenge' && typeof args.args?.arenaUrl === 'string' && args.args.arenaUrl.trim())
+      return this.organizerCreateChallenge(owner, args);
     if (operation === 'read_attack_context' || operation === 'organizer_catalog' || operation === 'organizer_run') return this.data(operation, args);
     if (operation === 'arena_tabs') return this.browser.list().filter(t => this.browser.tabs.get(t.id).owner === owner);
     if (operation === 'arena_profiles') return this.profiles();

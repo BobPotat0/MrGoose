@@ -1,4 +1,4 @@
-import { Component, DestroyRef, ElementRef, computed, forwardRef, inject, input, model, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, forwardRef, inject, input, model, output, signal } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -80,7 +80,7 @@ let nextId = 0;
     .opt.active { background: var(--surface-3); color: var(--text); }
     .opt[aria-selected="true"] { color: var(--text); }
     .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .hint { color: var(--text-mute); font: 11.5px var(--mono); }
+    .hint { color: var(--text-mute); font: 11.5px var(--mono); flex: 0 1 auto; max-width: 58%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tick { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--lime); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
     .none { padding: 8px 10px; color: var(--text-mute); font-size: 13px; }
     @media (prefers-reduced-motion: reduce) { .menu, .chev { animation: none; transition: none; } }
@@ -110,6 +110,8 @@ export class SelectComponent implements ControlValueAccessor {
   readonly align = input<'left' | 'right'>('left');
 
   readonly open = signal(false);
+  /** Fires whenever the menu opens, e.g. so a picker can refresh its options in the background. */
+  readonly opened = output<void>();
   /** Where the fixed-position menu sits; flips up when there isn't room below (or placement="up"). */
   readonly pos = signal({ left: 0, top: 0, bottom: 0, width: 220, up: false });
   readonly query = signal('');
@@ -138,6 +140,7 @@ export class SelectComponent implements ControlValueAccessor {
     this.query.set('');
     this.active.set(Math.max(0, this.options().findIndex(o => same(o.value, this.value()))));
     this.open.set(true);
+    this.opened.emit();
     // focus the filter (or the list) once it renders, and bring the selected option into view
     setTimeout(() => {
       const root = this.host.nativeElement;

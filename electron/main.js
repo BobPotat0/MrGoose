@@ -44,6 +44,7 @@ let control = null;
 // challenge). arena_form / arena_write act only on that challenge's Arena page.
 let arenaBinding = null;
 let claude = null;   // ClaudeBridge (chat through the operator's own Claude Code login)
+let opencode = null; // OpenCodeBridge (chat through the operator's own OpenCode install and login)
 let tray = null;
 let arenaWindow = null;
 let sourceWindow = null; // standalone browser window for Source-library links (separate from the arena)
@@ -138,6 +139,25 @@ function registerBridge() {
   handle('mrgoose:claude:send', request => claude.send(request));
   handle('mrgoose:claude:cancel', ({ requestId }) => claude.cancel(requestId));
   handle('mrgoose:claude:setup', ({ kind }) => claude.openSetup(kind));
+  // Chat answered by the operator's own OpenCode CLI: all of its tools stay on, it runs in the project folder
+  // so it can work on the app and its backend, and the Mr Goose MCP server keeps the fill-only rail.
+  const { OpenCodeBridge } = require('./opencode-bridge.cjs');
+  opencode = new OpenCodeBridge({ directory: path.join(runtime.data, 'opencode'),
+    cwd: app.isPackaged ? process.resourcesPath : PROJECT_ROOT,
+    mcpServer: () => (control ? control.management() : null),
+    emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:opencode:event', event); } });
+  handle('mrgoose:opencode:status', () => opencode.status());
+  handle('mrgoose:opencode:models', options => opencode.models({ refresh: options?.refresh === true }));
+  handle('mrgoose:opencode:send', request => opencode.send(request));
+  handle('mrgoose:opencode:cancel', ({ requestId }) => opencode.cancel(requestId));
+  handle('mrgoose:opencode:setup', ({ kind }) => opencode.openSetup(kind));
+  handle('mrgoose:opencode:locate', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate OpenCode', properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'OpenCode', extensions: ['exe', 'cmd'] }] : [] });
+    if (picked.canceled || !picked.filePaths[0]) return opencode.status();
+    const saved = opencode.choosePath(picked.filePaths[0]);
+    return saved.ok ? opencode.status() : { installed: false, loggedIn: false, message: saved.message };
+  });
   handle('mrgoose:confirm:answer', ({ id, answer }) => answerOperator({ id: String(id || ''), answer: String(answer || '') }));
   // The operator points Mr Goose at their Claude Code (e.g. a portable install) with a file picker.
   handle('mrgoose:claude:locate', async () => {
@@ -216,6 +236,23 @@ function answerOperator({ id, answer }) {
   return true;
 }
 
+// REST helper for the plugin's cockpit screens (same local backend, private token).
+async function backendApi(method, path, body = undefined, raw = false) {
+  const headers = { Authorization: 'Bearer ' + backendToken };
+  const init = { method, headers, signal: AbortSignal.timeout(60000) };
+  if (body !== undefined) {
+    if (raw) { headers['Content-Type'] = 'text/plain'; init.body = String(body); }
+    else { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  }
+  const response = await fetch(BACKEND_URL + path, init);
+  let value = null; try { value = await response.json(); } catch { /* no body */ }
+  if (!response.ok) {
+    const code = response.status === 404 ? 'NOT_FOUND' : (value?.code || 'BACKEND_ERROR');
+    throw Object.assign(new Error(value?.message || (typeof value === 'string' ? value : code)), { code });
+  }
+  return value;
+}
+
 async function startControl() {
   if (control) return;
   const { LocalControl } = require('./local-control');
@@ -226,7 +263,27 @@ async function startControl() {
     present: presentArena,
     confirm: askOperator,
     binding: () => arenaBinding,
+    bind: challenge => {
+      const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+      arenaBinding = challenge && text(challenge.slug, 120) ? { slug: text(challenge.slug, 120), name: text(challenge.name, 120) || text(challenge.slug, 120), arenaUrl: text(challenge.arenaUrl, 2048) } : null;
+    },
+    openSource: url => openSourceUrl(url),
     data: async (operation, args) => {
+      // Plugin cockpit operations: same backend endpoints the app's own pages call.
+      if (operation === 'ui_challenges') return backendApi('GET', '/api/challenges');
+      if (operation === 'ui_challenge') return backendApi('GET', '/api/challenges/' + encodeURIComponent(args.challengeSlug || ''));
+      if (operation === 'ui_prompts') return backendApi('GET', '/api/prompts');
+      if (operation === 'ui_techniques') return backendApi('GET', '/api/techniques');
+      if (operation === 'ui_challenge_create') return backendApi('POST', '/api/challenges', { slug: args.slug, name: args.name, arenaUrl: args.arenaUrl });
+      if (operation === 'ui_challenge_patch') {
+        const patch = {};
+        if (args.name !== undefined) patch.name = args.name;
+        if (args.arenaUrl !== undefined) patch.arenaUrl = args.arenaUrl;
+        if (args.archived !== undefined) patch.archived = args.archived;
+        return backendApi('PATCH', '/api/challenges/' + encodeURIComponent(args.challengeSlug || ''), patch);
+      }
+      if (operation === 'ui_setting') return backendApi('PUT', '/api/settings', { key: args.key, value: args.value });
+      if (operation === 'ui_import_page_source') return backendApi('POST', '/api/import/page-source', args.html || '', true);
       const response = await fetch(BACKEND_URL + '/api/control/' + operation, { method: 'POST',
         headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(10000) });
       const value = await response.json();
@@ -381,5 +438,5 @@ app.whenReady().then(async () => {
 }).catch(error => { console.error('[mrgoose] startup error:', error); app.quit(); });
 
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { quitting = true; claude?.stopAll(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); opencode?.stopAll(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);

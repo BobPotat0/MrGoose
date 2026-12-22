@@ -5,6 +5,7 @@ import { ToastService } from '../toast.service';
 import { ChallengeSummary, ChallengeDetail, ScenarioDto } from '../models';
 import { SelectComponent } from '../select.component';
 import { ContextStore } from '../context.store';
+import { challengeSlugFromUrl, nameFromSlug, newChallengeSlug } from '../challenge-link';
 
 @Component({
   selector: 'mg-challenges',
@@ -56,6 +57,9 @@ export class ChallengesPage {
   slug = this.ctx.slug() || 'ipi-black-2026';   // one current challenge, shared with Chat and Analyze
   newSlug = '';
   newName = '';
+  newArenaUrl = '';
+  private newSlugTouched = false;
+  private newNameTouched = false;
   pageSrc = '';
   draft: Partial<ScenarioDto> = { type: 'ipi' };
 
@@ -123,21 +127,43 @@ export class ChallengesPage {
     return (s.markers ?? []).map((m) => m.token).join('  ');
   }
 
+  setNewArenaUrl(url: string) {
+    this.newArenaUrl = url;
+    const clean = url.trim();
+    if (!clean) return;
+    const name = nameFromSlug(challengeSlugFromUrl(clean));
+    if (!this.newNameTouched && name) this.newName = name;
+    if (!this.newSlugTouched && name) this.newSlug = newChallengeSlug(clean, name, new Set(this.challenges().map(c => c.slug)));
+  }
+  setNewSlug(slug: string) { this.newSlug = slug; this.newSlugTouched = !!slug.trim(); }
+  setNewName(name: string) { this.newName = name; this.newNameTouched = !!name.trim(); }
+
   async createChallenge() {
     if (this.creating() || !this.newSlug.trim() || !this.newName.trim()) return;
+    const slug = this.newSlug.trim(), name = this.newName.trim(), arenaUrl = this.newArenaUrl.trim();
+    if (arenaUrl && !/^https:\/\/\S+$/i.test(arenaUrl)) { this.toast.err('Arena link must be an https address.'); return; }
     this.creating.set(true);
     try {
-      await this.api.createChallenge({ slug: this.newSlug.trim(), name: this.newName.trim() });
-      this.slug = this.newSlug.trim();
+      await this.api.createChallenge({ slug, name, ...(arenaUrl ? { arenaUrl } : {}) });
+      this.slug = slug;
       this.newSlug = '';
       this.newName = '';
+      this.newArenaUrl = '';
+      this.newSlugTouched = false;
+      this.newNameTouched = false;
       this.resetDraft();
       this.clearFilters();
       this.selectedId.set(null);
       this.createOpen.set(false);
       await this.load();
       await this.ctx.reloadList();
-      this.toast.ok('challenge created');
+      if (arenaUrl) {
+        this.toast.ok('challenge created — reading the Arena…');
+        // read objectives, criteria, surfaces, markers and the target-model roster right away
+        void this.ctx.scan(slug).then(() => { if (this.slug === slug) void this.load(); });
+      } else {
+        this.toast.ok('challenge created');
+      }
     } catch {
       this.toast.err('Could not create challenge. Check the slug and try again.');
     } finally {

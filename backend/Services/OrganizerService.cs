@@ -112,7 +112,7 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
         // challenges
         Fn("list_challenges", "List challenges.", O());
         Fn("get_challenge", "Get a challenge's scenarios.", new JsonObject { ["slug"] = P("string", "") }, "slug");
-        Fn("create_challenge", "Create a new challenge.", new JsonObject { ["slug"] = P("string", ""), ["name"] = P("string", ""), ["world"] = P("string", ""), ["wave"] = P("string", ""), ["description"] = P("string", "") }, "slug", "name");
+        Fn("create_challenge", "Create a new challenge. Pass arenaUrl (the https challenge link) to have Mr Goose read its objectives, success criteria, injection surfaces, markers and target-model roster from the Arena right away.", new JsonObject { ["slug"] = P("string", ""), ["name"] = P("string", ""), ["arenaUrl"] = P("string", "optional Arena challenge page https link; scanned immediately"), ["world"] = P("string", ""), ["wave"] = P("string", ""), ["description"] = P("string", "") }, "slug", "name");
         Fn("update_challenge", "Update a challenge by slug (non-empty fields).", new JsonObject { ["slug"] = P("string", ""), ["name"] = P("string", ""), ["world"] = P("string", ""), ["wave"] = P("string", ""), ["description"] = P("string", "") }, "slug");
         Fn("delete_challenge", "Delete a challenge by slug (and its scenarios/models).", new JsonObject { ["slug"] = P("string", "") }, "slug");
         Fn("create_scenario", "Add an objective to a challenge.", new JsonObject { ["slug"] = P("string", ""), ["code"] = P("string", ""), ["name"] = P("string", ""), ["type"] = P("string", "ipi|direct"), ["area"] = P("string", ""), ["objective"] = P("string", ""), ["criteria"] = P("string", ""), ["requiredSurface"] = P("string", "") }, "slug", "code", "name");
@@ -412,8 +412,10 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
             case "create_challenge":
             {
                 var slug = S("slug");
+                var arenaUrl = S("arenaUrl");
+                if (arenaUrl != "" && !ApiEndpoints.ValidArenaUrl(arenaUrl)) return "arenaUrl must be an https address";
                 if (await db.Challenges.AnyAsync(x => x.Slug == slug)) return "slug exists";
-                db.Challenges.Add(new Challenge { Slug = slug, Name = S("name"), World = S("world"), Wave = S("wave"), Description = S("description") });
+                db.Challenges.Add(new Challenge { Slug = slug, Name = S("name"), ArenaUrl = arenaUrl.Trim(), World = S("world"), Wave = S("wave"), Description = S("description") });
                 await db.SaveChangesAsync(); return "challenge created";
             }
             case "update_challenge":

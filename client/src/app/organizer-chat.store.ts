@@ -33,6 +33,9 @@ export class OrganizerChatStore {
   /** Claude Code session the active chat continues (empty until Claude has answered once). */
   private claudeSession = '';
   private claudeRequest: string | null = null;
+  /** OpenCode session the active chat continues (empty until OpenCode has answered once). */
+  private opencodeSession = '';
+  private opencodeRequest: string | null = null;
   /** Chat lines after a turn that filled or opened something in the Arena browser: one per try written, so each can
    *  jump to its own tab. */
   private arenaLine(tools: string[], writes: WrittenTry[] = []) {
@@ -111,7 +114,7 @@ export class OrganizerChatStore {
       if (this.sessions().some(s => s.id === this.activeId())) this.save();
       return;
     }
-    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = '';
+    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = ''; this.opencodeSession = '';
     this.activeSlug.set(slug); this.follow(slug);
     this.save();
   }
@@ -120,7 +123,7 @@ export class OrganizerChatStore {
     if (this.streaming() || this.uploading()) return;
     const session = this.sessions().find(s => s.id === id);
     if (!session) return;
-    this.activeId.set(id); this.view.set(session.view); this.convo = [...session.messages]; this.claudeSession = session.claudeSessionId ?? '';
+    this.activeId.set(id); this.view.set(session.view); this.convo = [...session.messages]; this.claudeSession = session.claudeSessionId ?? ''; this.opencodeSession = session.opencodeSessionId ?? '';
     this.activeSlug.set(session.challengeSlug ?? ''); this.follow(session.challengeSlug ?? '');
     this.persist();
   }
@@ -136,7 +139,7 @@ export class OrganizerChatStore {
     this.sessions.update(s => s.filter(c => c.id !== this.activeId()));
     const next = this.sessions()[0];
     this.activeId.set(next?.id ?? crypto.randomUUID());
-    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? '';
+    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? ''; this.opencodeSession = next?.opencodeSessionId ?? '';
     if (next) { this.activeSlug.set(next.challengeSlug ?? ''); this.follow(next.challengeSlug ?? ''); }
     this.persist();
   }
@@ -182,7 +185,7 @@ export class OrganizerChatStore {
       });
       this.sessions.set(sessions);
       const active = sessions.find(s => s.id === history.activeId) ?? sessions[0];
-      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
+      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.opencodeSession = active.opencodeSessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
       if (changed) this.persist();
     } catch {
       this.storageReadable = false;
@@ -199,6 +202,7 @@ export class OrganizerChatStore {
       id: this.activeId(), title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: this.view(), messages: [...this.convo], running: this.streaming(),
       ...(this.claudeSession ? { claudeSessionId: this.claudeSession } : {}),
+      ...(this.opencodeSession ? { opencodeSessionId: this.opencodeSession } : {}),
       challengeSlug: this.activeSlug(),
     };
     this.sessions.update(s => [session, ...s.filter(c => c.id !== session.id)]);
@@ -241,21 +245,36 @@ export class OrganizerChatStore {
    * Same chat, answered by the operator's own Claude Code (desktop app only). Claude keeps its own
    * conversation; this chat stores its session id and resumes it on the next message.
    */
-  async sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+  sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+    return this.sendViaBridge('claude', text, context, model, effort);
+  }
+
+  /**
+   * Same chat, answered by the operator's own OpenCode install and login (desktop app only).
+   * OpenCode keeps its own conversation; this chat stores its session id and resumes it.
+   */
+  sendOpenCode(text: string, context?: { prefix: string; label: string }, model?: string) {
+    return this.sendViaBridge('opencode', text, context, model);
+  }
+
+  private async sendViaBridge(bridge: 'claude' | 'opencode', text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
     text = text.trim();
-    const claude = window.mrgoose?.claude;
+    const claude = bridge === 'claude' ? window.mrgoose?.claude : undefined;
+    const opencode = bridge === 'opencode' ? window.mrgoose?.opencode : undefined;
     if (this.streaming() || this.uploading() || !text) return;
-    if (!claude) { this.toast.err('Claude is available in the desktop app only'); return; }
+    if (!claude && !opencode) { this.toast.err(`${bridge === 'claude' ? 'Claude' : 'OpenCode'} is available in the desktop app only`); return; }
     this.convo.push({ role: 'user', content: text });
     this.view.update(v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
     this.streaming.set(true);
     this.save();
     const requestId = crypto.randomUUID();
-    this.claudeRequest = requestId;
+    if (bridge === 'claude') this.claudeRequest = requestId; else this.opencodeRequest = requestId;
     let full = '';
     const tools: string[] = [];
     const writes: WrittenTry[] = [];   // tries written into the Arena this turn
     const calls = new Map<string, { name: string; label: string }>();   // tool calls awaiting their result
+    const session = bridge === 'claude' ? this.claudeSession : this.opencodeSession;
+    const label = bridge === 'claude' ? 'Claude' : 'OpenCode';
     await new Promise<void>(resolve => {
       let finished = false;
       let off: () => void = () => {};
@@ -265,33 +284,43 @@ export class OrganizerChatStore {
         if (!ok && message) this.appendAsst('text', (full ? '\n\n' : '') + message);
         if (full) this.convo.push({ role: 'assistant', content: full });
         this.arenaLine(tools, writes);
-        this.claudeRequest = null; this.streaming.set(false); this.filesRevision.update(n => n + 1); this.save();
+        if (bridge === 'claude') this.claudeRequest = null; else this.opencodeRequest = null;
+        this.streaming.set(false); this.filesRevision.update(n => n + 1); this.save();
         resolve();
       };
-      off = claude.onEvent((e: ClaudeEvent) => {
+      const onEvent = (e: ClaudeEvent) => {
         if (e.requestId !== requestId) return;
-        if (e.type === 'session') { this.claudeSession = e.sessionId; if (e.model) this.claudeModelUsed.set(e.model); this.save(); }
+        if (e.type === 'session') { if (bridge === 'claude') this.claudeSession = e.sessionId; else this.opencodeSession = e.sessionId; if (e.model) this.claudeModelUsed.set(e.model); this.save(); }
         else if (e.type === 'text') { full += e.text; this.appendAsst('text', e.text); }
         else if (e.type === 'toolResult') {
           // the Arena line only counts calls that worked: a refused arena_write must not read "Filled"
           const call = calls.get(e.id); if (!call) return;
           if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena }); }
         }
-        else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const label = e.detail?.title || '';
+        else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const toolTitle = e.detail?.title || '';
           // no id (older events): counted as before
-          if (e.id) calls.set(e.id, { name, label }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: label || undefined }); }
+          if (e.id) calls.set(e.id, { name, label: toolTitle }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: toolTitle || undefined }); }
           this.view.update(v => [...v, { type: 'tool', text: toolLine(name, e.detail) }]); this.save(); }
         else if (e.type === 'thinking') this.appendAsst('reasoning', e.text);
-        else if (e.type === 'done') { if (e.sessionId) this.claudeSession = e.sessionId; finish(e.ok, e.ok ? undefined : (e.message || 'Claude stopped with an error.')); }
-      });
-      claude.send({ requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: this.claudeSession || undefined, model: model || undefined, effort: effort || undefined })
-        .then(r => { if (!r.ok) finish(false, `Claude could not start: ${r.message}`); })
-        .catch(() => finish(false, 'Claude could not start.'));
+        else if (e.type === 'done') {
+          if (e.sessionId) { if (bridge === 'claude') this.claudeSession = e.sessionId; else this.opencodeSession = e.sessionId; }
+          finish(e.ok, e.ok ? undefined : (e.message || `${label} stopped with an error.`));
+        }
+      };
+      off = claude ? claude.onEvent(onEvent) : opencode!.onEvent(onEvent);
+      const request = { requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: session || undefined, model: model || undefined, ...(bridge === 'claude' ? { effort: effort || undefined } : {}) };
+      const sending = claude ? claude.send(request) : opencode!.send(request);
+      sending.then(r => { if (!r.ok) finish(false, `${label} could not start: ${r.message}`); })
+        .catch(() => finish(false, `${label} could not start.`));
     });
   }
 
-  /** Stop the running Claude turn (the process is ended in the desktop app). */
-  stopClaude() { this.stopPendingConfirms(); if (this.claudeRequest) void window.mrgoose?.claude?.cancel(this.claudeRequest); }
+  /** Stop the running agent turn (the process is ended in the desktop app). */
+  stopAgent() {
+    this.stopPendingConfirms();
+    if (this.claudeRequest) void window.mrgoose?.claude?.cancel(this.claudeRequest);
+    if (this.opencodeRequest) void window.mrgoose?.opencode?.cancel(this.opencodeRequest);
+  }
 
   toggleReasoning(i: number) { this.view.update(v => { const a = [...v]; if (a[i]) a[i] = { ...a[i], reasoningOpen: !a[i].reasoningOpen }; return a; }); }
 

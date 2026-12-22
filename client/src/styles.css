@@ -438,7 +438,7 @@ mg-welcome .wl-field > svg { width: 16px; height: 16px; flex: none; color: var(-
 mg-welcome .wl-field input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: 14px var(--sans); }
 mg-welcome .wl-field input::placeholder { color: var(--text-mute); }
 mg-welcome .wl-err { margin: 10px 0 0; color: var(--red); font-size: 13px; }
-mg-welcome .wl-foot { display: flex; align-items: center; gap: 12px; margin-top: 22px; min-height: 36px; }
+mg-welcome .wl-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-top: 22px; min-height: 36px; }
 mg-welcome .grow { flex: 1; }
 mg-welcome .link { border: 0; background: none; padding: 0; color: var(--text-dim); font: 13px var(--sans); text-decoration: underline; text-decoration-color: var(--text-mute); text-underline-offset: 3px; cursor: pointer; transition: color .15s; }
 mg-welcome .link:hover { color: var(--text); }
