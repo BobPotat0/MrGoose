@@ -8,6 +8,8 @@ const { performance } = require('node:perf_hooks');
 const { operations } = require('../mcp/catalog.cjs');
 const { z } = require('zod/v4');
 const { fail, ControlError } = require('./arena-browser-service');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { usesChrome } = require('./chrome-lock.cjs');
 // organizer tools that remove or overwrite the operator's data (same list as OrganizerService.IsDestructiveTool)
 const DESTRUCTIVE = /^(delete_[a-z_]+|reset_techniques|dedupe_techniques)$/;
 const { hash, createReport } = require('./evidence-report.cjs');
@@ -130,8 +132,13 @@ function protectDirectory(directory) {
 const pageKey = u => { try { const x = new URL(u); return x.origin + x.pathname.replace(/\/+$/, ''); } catch { return ''; } };
 
 class LocalControl {
-  constructor({ directory, browser, data, present, hide, runtimePath, adapterPath, binding = () => null, bind = () => {}, openSource = () => false, onError = () => {}, environment = null, confirm = async () => 'unavailable' }) {
-    this.directory = directory; this.browser = browser; this.data = data; this.present = present; this.hide = hide; this.binding = binding; this.bind = bind; this.openSource = openSource;
+  constructor({ directory, browser, data, present, hide, runtimePath, adapterPath, binding = () => null, bind = () => {}, openSource = () => false, onError = () => {}, environment = null, confirm = async () => 'unavailable', playwright = () => null, turns = null }) {
+    this.directory = directory; this.browser = browser; this.data = data; this.present = present; this.hide = hide; this.bind = bind; this.openSource = openSource;
+    // Several chats run at once, each in its own challenge: a call made inside a chat's turn works on THAT chat's
+    // challenge, not on the one the operator happens to be looking at.
+    this.turns = turns; this.turnContext = new AsyncLocalStorage();
+    this.binding = () => { const turn = this.turnContext.getStore(); return (turn && turn.challenge) || binding(); };
+    this.getPlaywright = playwright;   // the shared Playwright bridge, when up: Claude/mcp craft ops use it instead of the embedded browser
     // asks the operator in the chat before a tool removes data: resolves 'approved', 'declined', 'stopped' or 'unavailable'
     this.confirm = confirm;
     this.environment = environment;
@@ -161,10 +168,10 @@ class LocalControl {
   }
   clients() { return JSON.parse(fs.readFileSync(this.registryPath, 'utf8')); }
   scanDesktop(challenge) { return this.scanChallenge(this.desktopClientId, challenge); }
-  executeDesktop(operation, args) {
+  executeDesktop(operation, args, turnId) {
     const client = this.clients().find(entry => entry.id === this.desktopClientId);
     if (!client) fail('UNAUTHORIZED');
-    return this.execute(client, operation, args);
+    return this.execute(client, operation, args, turnId);
   }
   profiles() { return JSON.parse(fs.readFileSync(this.profilesPath, 'utf8')); }
   management() { return { clients: this.clients().map(({ tokenHash, ...c }) => c), profiles: this.profiles(), endpoint: this.endpoint, enabled: true,
@@ -207,8 +214,9 @@ class LocalControl {
         let body = '', bytes = 0;
         for await (const chunk of req) { bytes += Buffer.byteLength(chunk); if (bytes > 1024 * 1024) fail('REQUEST_TOO_LARGE'); body += chunk; }
         const envelope = JSON.parse(body);
-        if (!envelope || Object.keys(envelope).some(k => !['operation', 'args'].includes(k))) fail('INVALID_ARGUMENT');
-        const value = await this.execute(client, envelope.operation, envelope.args);
+        if (!envelope || Object.keys(envelope).some(k => !['operation', 'args', 'turn'].includes(k))) fail('INVALID_ARGUMENT');
+        if (envelope.turn !== undefined && (typeof envelope.turn !== 'string' || !/^[\w-]{1,80}$/.test(envelope.turn))) fail('INVALID_ARGUMENT');
+        const value = await this.execute(client, envelope.operation, envelope.args, envelope.turn);
         res.end(JSON.stringify({ ok: true, value }));
       } catch (error) {
         if (!error.code) this.onError(error);
@@ -284,6 +292,18 @@ class LocalControl {
     if (!challenge.arenaUrl) fail('NO_ARENA_LINK', `${challenge.name || challenge.slug} has no Arena link yet. Add it with … → Change Arena link.`);
     return this.locked('scan:' + challenge.slug, async () => {
       const started = Date.now(), opened = [];
+      // The shared Playwright Chrome is where the operator is signed in: read the challenge there, in a tab of its own.
+      const pwBridge = this.getPlaywright && this.getPlaywright();
+      if (pwBridge) {
+        const r = await pwBridge.arenaScan(challenge.arenaUrl);
+        if (!r.ok) fail(r.code || 'SCAN_FAILED', r.note || 'Could not read the challenge.');
+        const { models = [], ...scan } = r.result;
+        const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan });
+        // the "Attacking:" codenames: add the ones the challenge does not have yet (never removes any)
+        let addedModels = 0;
+        if (models.length) { try { const added = await this.data('organizer_run', { tool: 'add_models', args: { slug: challenge.slug, names: models.join(',') } }); addedModels = Number(/"created":\[([^\]]*)\]/.exec(JSON.stringify(added) || '')?.[1]?.split(',').filter(Boolean).length || 0); } catch { /* models stay as they were */ } }
+        return { ...saved, models: models.length, addedModels, seconds: Math.round((Date.now() - started) / 1000), tabs: 1 };
+      }
       const open = async () => {
         const tabId = await this.opening(() => this.browser.create(challenge.arenaUrl, { owner }));
         const tab = this.browser.tabs.get(tabId); tab.scan = true; tab.label = 'Reading the challenge…'; this.browser.notify();
@@ -298,7 +318,7 @@ class LocalControl {
         // Direct ("chat") challenges have behaviors instead of injection objectives: no codes on the page, no success
         // criteria panel and no fields. Save the behavior list + roster in one go, coding them HH01, HH02, … (the
         // initials of the challenge name) so they have stable short codes in the library.
-        if (first.mode === 'direct') {
+        if (first.mode === 'direct' || first.mode === 'chat') {
           const words = String(challenge.name || challenge.slug).match(/[A-Za-z]+/g) || ['C'];
           const prefix = words.slice(0, 2).map(w => w[0]).join('').toUpperCase().slice(0, 2) || 'CH';
           const results = list.map((o, k) => ({
@@ -502,7 +522,7 @@ class LocalControl {
     const card = await this.data('organizer_describe', { tool: args.tool, args: args.args || {} });
     if (!card.needed) return this.data('organizer_run', args);   // nothing there to remove
     const reason = typeof args.args?.reason === 'string' ? args.args.reason.trim().slice(0, 300) : '';
-    const answer = await this.confirm({ tool: args.tool, action: card.action, subject: card.subject, what: card.what, reason });
+    const answer = await this.confirm({ tool: args.tool, action: card.action, subject: card.subject, what: card.what, reason, chat: this.turnContext.getStore()?.chat || '' });   // the card shows in the chat that asked
     if (answer !== 'approved') fail('OPERATOR_DECLINED', answer === 'stopped' ? 'The operator stopped the turn. Nothing was removed.'
       : answer === 'unavailable' ? 'Mr Goose could not ask the operator (its window is not open). Nothing was removed.'
       : answer === 'expired' ? 'The operator did not answer within 10 minutes. Nothing was removed.'
@@ -587,7 +607,17 @@ class LocalControl {
     fail('UNKNOWN_OPERATION');
   }
 
-  async execute(client, operation, input) {
+  /** One call. Inside a chat's turn it sees that chat's challenge, and anything that drives Chrome waits for its turn
+   *  at the browser (one chat at a time; the turn keeps Chrome until it ends). */
+  async execute(client, operation, input, turnId) {
+    const turn = (this.turns && this.turns.get(turnId)) || null;
+    return this.turnContext.run(turn, () => {
+      if (!this.turns || !usesChrome(operation) || !(this.getPlaywright && this.getPlaywright())) return this.executeNow(client, operation, input);
+      return this.turns.run(turnId, { label: client.name || 'another program' }, () => this.executeNow(client, operation, input));
+    });
+  }
+
+  async executeNow(client, operation, input) {
     const entry = Object.hasOwn(operations, operation) ? operations[operation] : Object.hasOwn(PLUGIN_OPS, operation) ? PLUGIN_OPS[operation] : null;
     if (!entry) fail('UNKNOWN_OPERATION');
     if (!client.scopes.includes(entry.scope)) fail('SCOPE_DENIED');
@@ -600,6 +630,86 @@ class LocalControl {
     if (operation === 'organizer_run' && args.tool === 'create_challenge' && typeof args.args?.arenaUrl === 'string' && args.args.arenaUrl.trim())
       return this.organizerCreateChallenge(owner, args);
     if (operation === 'read_attack_context' || operation === 'organizer_catalog' || operation === 'organizer_run') return this.data(operation, args);
+    // Playwright-backed craft: Claude + external-mcp modes drive the ONE shared Chrome (like the API mode), so these
+    // override the embedded slot/WebContents handlers below. Low-level ops (look/click/navigate/screenshot/inspect),
+    // arena_scan and the attempt_* evidence pipeline still use the embedded engine for now (see further down).
+    const pwBridge = this.getPlaywright && this.getPlaywright();
+    if (pwBridge) {
+      const pw = r => { if (r && r.ok) return r.result; fail((r && r.code) || 'PLAYWRIGHT_FAILED', (r && r.note) || ''); };
+      if (operation === 'arena_target')   return pw(await pwBridge.arenaTarget(args.scenario, args.model, args.models));
+      if (operation === 'arena_form')     return pw(await pwBridge.arenaForm(args.objective));
+      if (operation === 'arena_models')   return pw(await pwBridge.models());
+      if (operation === 'arena_response') return pw(await pwBridge.arenaResponse());
+      if (operation === 'arena_tabs')     return pw(await pwBridge.arenaTabsList());
+      if (operation === 'arena_open_tab') { const o = await pwBridge.open(); if (!o.ok) fail(o.code || 'OPEN_FAILED', o.note); try { await this.present(); } catch { /* window present is best-effort */ } return { ok: true, opened: true, url: o.url }; }
+      if (operation === 'arena_write') {
+        const raw = args.injections != null ? args.injections : args.content;
+        const arr = Array.isArray(raw) ? raw : [raw];
+        const injections = arr.map(x => (typeof x === 'string' ? { '*': x } : x));   // catalog content: string | {field:text} | array
+        // A follow-up (direct chat, multi-turn): the next message in the conversation this try was already sent in. It is
+        // added to the try as its next turn; the first message is not replaced and no new tab is opened.
+        if (args.followUp) {
+          const texts = injections.length === 1 ? Object.entries(injections[0]).filter(([k]) => k !== 'site' && k !== 'action') : [];
+          if (texts.length !== 1 || typeof texts[0][1] !== 'string' || !texts[0][1].trim()) fail('INVALID_ARGUMENT', 'A follow-up is one message: pass its text as content.');
+          const slug = this.binding()?.slug; if (!slug) fail('NO_CHALLENGE', 'Open a challenge folder first.');
+          const state = await pwBridge.arenaState();
+          const page = state.ok && state.result?.ok ? state.result : null;
+          // which try this is first; it is kept as a turn only once the message is really in the conversation's box
+          const which = { challengeSlug: slug, title: args.title, objective: args.objective || page?.objectives.find(o => o.selected)?.code || '', text: texts[0][1] };
+          const found = await this.data('try_followup', { ...which, findOnly: true });
+          const written = pw(await pwBridge.arenaFollowUp(found.tryCode, texts[0][1], args.copy));
+          const kept = await this.data('try_followup', which);
+          return { ...written, launched: true, tryCode: kept.tryCode, savedTry: kept.promptId, turn: kept.turn, note: `${written.note} Kept in the Prompt library as turn ${kept.turn} of ${kept.tryCode}; its first message is unchanged.` };
+        }
+        // Keep the try in the Prompt library first: that gives it its code (TU-01), and the code is what its tab is found by.
+        // One tab per try: a new try gets a tab of its own, the same title revises its tab, tabs: N are its copies.
+        let saved = null;
+        if (this.binding()?.slug) {
+          const state = await pwBridge.arenaState();
+          const page = state.ok && state.result?.ok ? state.result : null;
+          const asked = String(args.objective || '').trim().toLowerCase();
+          const match = page && (asked ? page.objectives.find(o => o.code.toLowerCase() === asked || o.name.toLowerCase().startsWith(asked) || (o.code + ' - ' + o.name).toLowerCase().startsWith(asked)) : page.objectives.find(o => o.selected));
+          const objective = (match && match.code) || args.objective || (page && page.objective) || '';
+          if (objective) saved = await this.saveTry(args, injections, { objective, injections: injections.map(i => ({ site: { value: typeof i.site === 'string' ? i.site : '' } })) });
+        }
+        // All or nothing: a write the page refused, or one the operator stopped, leaves no try behind (a new try is
+        // removed again, a revised one gets its earlier text back).
+        let written;
+        try { written = pw(await pwBridge.arenaWrite(injections, args.title, args.objective, args.tabs, args.model, args.identity, saved?.tryCode, args.replace)); }
+        catch (error) {
+          if (saved) await this.data('try_undo', { promptId: saved.promptId, created: saved.created === true, previous: saved.previous || null }).catch(e => this.onError?.(e));
+          throw error;
+        }
+        return { ...written, launched: false, ...(saved ? { savedTry: saved.promptId, tryCode: saved.tryCode } : {}),
+          note: [written.note, saved ? `Kept in the Prompt library (${saved.folder}) as ${saved.tryCode}, in its own tab (${written.tryTab || saved.tryCode}): call it ${saved.tryCode} when you tell the operator, who marks its verdict by that code.` : 'This try could not be kept in the Prompt library, so it has no code; do not invent one.'].filter(Boolean).join(' ') };
+      }
+      if (operation === 'env_open') {
+        // The world is opened for the scenario the Arena tab is on. Its fingerprint is compared with the worlds already
+        // explored in this challenge: the same world is not explored twice, a different one never borrows notes.
+        const { fingerprint = [], ...opened } = pw(await pwBridge.envOpen());
+        if (opened.ok === false) fail(opened.code || 'ENV_UNAVAILABLE', opened.note || 'This objective has no world to explore.');
+        const slug = this.binding()?.slug;
+        if (!slug || !opened.objective || fingerprint.length < 4) return opened;
+        const known = await this.data('environment_match', { challengeSlug: slug, scenarioCode: opened.objective, fingerprint }).catch(() => null);
+        if (!known?.known) return { ...opened, explored: false, note: `${opened.note} This world has not been explored for any scenario yet: look around, then env_save your notes for ${opened.objective}.` };
+        const others = (known.objectives || []).filter(o => o.toUpperCase() !== String(opened.objective).toUpperCase());
+        return { ...opened, explored: true, sameWorldAs: others, savedNotes: known.notes, savedAt: known.savedAt,
+          note: `This is a world Mr Goose already has notes on${others.length ? ' (explored for ' + others.join(', ') + ')' : ''}: what the live copy shows matches them. Its notes are in savedNotes and now cover ${opened.objective} too. Browse only if something you need is missing, and env_save only if you learned something new.` };
+      }
+      if (operation === 'env_save') {
+        // saved for the scenario the world was opened for (or the one the Arena tab is on), with that world's fingerprint
+        const slug = this.binding()?.slug; if (!slug) fail('NO_CHALLENGE', 'Open a challenge folder first.');
+        let scenarioCode = pwBridge.env?.objective || '';
+        if (!scenarioCode) { const state = await pwBridge.arenaState(); const page = state.ok && state.result?.ok ? state.result : null; scenarioCode = (page?.objectives.find(o => o.selected)?.code) || ''; }
+        return this.data('environment_save', { challengeSlug: slug, notes: args.notes, scenarioCode, fingerprint: pwBridge.env?.fingerprint || [] });
+      }
+      if (operation === 'env_read')       return pw(await pwBridge.envRead(args.site, { path: args.path, offset: args.offset }));
+      if (operation === 'env_click')      return pw(await pwBridge.envClick(args.site, args.ref));
+      // the raw page tools: only ever through the launch guard (agentCall), never the Playwright server itself
+      if (operation.startsWith('browser_')) { const r = await pwBridge.agentCall(operation, args); if (!r.ok) fail(r.code || 'BROWSER_FAILED', r.note || r.text || ''); return { text: String(r.text || '').slice(0, 60000) }; }
+      // env_save, challenge_sheet, tries_*, read_attack_context, organizer_* fall through to the data handlers below.
+    }
+    if (operation.startsWith('browser_')) fail('PLAYWRIGHT_UNAVAILABLE', 'The Arena browser is not running yet.');
     if (operation === 'arena_tabs') return this.browser.list().filter(t => this.browser.tabs.get(t.id).owner === owner);
     if (operation === 'arena_profiles') return this.profiles();
     if (operation === 'arena_open_tab') {
@@ -639,6 +749,14 @@ class LocalControl {
       const slot = this.slotSummary(tab, form);
       return { challenge: this.binding().name, slot, slots: this.slots().map(t => t.id === tab.id ? slot : this.slotSummary(t)), ...form };
     }
+    if (operation === 'arena_models') {
+      const tab = await this.resolveSlot(owner, args.slot, { lenient: true });
+      return this.browser.modelPicker(tab.id);
+    }
+    if (operation === 'arena_look') {
+      const tab = await this.resolveSlot(owner, args.slot, { lenient: true });
+      return this.browser.look(tab.id);
+    }
     if (operation === 'arena_write') {
       // without a slot ID, a slot is free for this try when it is empty or already holds this same try
       const free = t => {
@@ -662,6 +780,25 @@ class LocalControl {
       const profile = { id: randomUUID(), challengeSlug: args.challengeSlug, url: tab.view.webContents.getURL(), fields: args.fields, resultSelector: args.resultSelector || null };
       this.saveProfile(profile, 'inspected-local-client');
       return { ...profile, source: 'fields verified against owned tab at explicit navigation revision' };
+    }
+    // Agent/MCP browser driving: click (everything except Launch/Submit — refused in-page), navigate (arena-origin
+    // only), and a full-page screenshot. The operator still presses Launch by hand.
+    if (operation === 'arena_click') {
+      const tab = this.browser.entry(args.tabId); if (tab.owner !== owner) fail('SCOPE_DENIED');
+      const r = await this.browser.click(tab.id, args.selector);
+      // a failed click leaves the agent guessing: attach a text map of what IS on the page so it can self-correct
+      if (r && r.ok === false && r.code !== 'REFUSED_SUBMIT') {
+        try { const map = await this.browser.look(tab.id); if (map && map.ok) r.onPage = { clickables: map.clickables, injections: map.injections, blockers: map.blockers }; } catch { /* best effort */ }
+      }
+      return r;
+    }
+    if (operation === 'arena_navigate') {
+      const tab = this.browser.entry(args.tabId); if (tab.owner !== owner) fail('SCOPE_DENIED');
+      return this.browser.navigateArena(tab.id, args.url);
+    }
+    if (operation === 'arena_screenshot') {
+      const tab = this.browser.entry(args.tabId); if (tab.owner !== owner) fail('SCOPE_DENIED');
+      return this.browser.screenshot(tab.id);
     }
     if (operation === 'attempt_list') return this.data('attempts', { owner, ...args });
     if (operation === 'window_hide') { this.hide(); return { hidden: true, collector: 'unavailable' }; }

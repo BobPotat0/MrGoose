@@ -3,19 +3,20 @@ import { ApiService } from './api.service';
 import { OrganizerFileContent, OrganizerFileInfo } from './models';
 import { csvPreview } from './csv-preview';
 import { MarkdownPreviewComponent } from './markdown-preview.component';
+import { LoadingComponent } from './ui/loading.component';
 
 @Component({
   selector: 'mg-agent-files',
-  imports: [MarkdownPreviewComponent],
+  imports: [MarkdownPreviewComponent, LoadingComponent],
   template: `
     <aside class="files-panel" [class.drag-active]="dragActive()" aria-label="Session files" (dragenter)="dragEnter($event)" (dragover)="dragOver($event)" (dragleave)="dragLeave($event)" (drop)="drop($event)">
-      <header class="files-head"><div><span class="label-mono">Files</span><p>Current session</p></div><div class="upload-actions"><input #picker type="file" accept=".txt,.md,.json,.csv" multiple hidden (change)="pick($event)"><button class="ib" type="button" (click)="picker.click()" [disabled]="uploading()" title="Upload files" aria-label="Upload files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg></button></div></header>
+      <header class="files-head"><div><span class="label-mono">Files</span><p>Current session</p></div><div class="upload-actions"><input #picker type="file" accept=".pdf,.zip,.txt,.md,.json,.csv" multiple hidden (change)="pick($event)"><button class="ib" type="button" (click)="picker.click()" [disabled]="uploading()" title="Upload files" aria-label="Upload files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg></button></div></header>
       <div class="fold" [class.shut]="compact" [attr.inert]="compact ? '' : null"><div>
-        <div class="drop-zone"><span>{{ dragActive() ? 'Drop to upload' : uploading() ? 'Uploading…' : 'Drop files here or choose Upload' }}</span><small>.txt · .md · .json · .csv · up to 1 MiB each</small></div>
+        <div class="drop-zone"><span>{{ dragActive() ? 'Drop to upload' : uploading() ? 'Uploading…' : 'Drop files here or choose Upload' }}</span><small>PDF · ZIP · .txt · .md · .json · .csv · PDFs/zips are unpacked to text</small></div>
         @if (uploadMessage()) { <p class="file-note" role="status">{{ uploadMessage() }}</p> }
       </div></div>
       @if (error()) { <p class="file-error" role="status">{{ error() }}</p> }
-      @if (loading()) { <p class="file-note" role="status">Loading files…</p> }
+      @if (loading()) { <p class="file-note"><mg-loading inline label="Loading files…" /></p> }
       @if (!compact && !loading() && !error() && !files().length) {
         <div class="files-empty"><span class="empty-symbol" aria-hidden="true">▤</span><h2>No files yet</h2><p>Ask Mr Goose to save a payload, report or table as a file.</p><span class="mono">.txt · .md · .json · .csv</span></div>
       }
@@ -176,13 +177,15 @@ export class OrganizerFilesComponent implements OnChanges, OnDestroy {
     try {
       for (const file of files) {
         if (this.destroyed || session !== this.sessionId) break;
-        if (!['txt', 'md', 'json', 'csv'].includes(this.extension(file.name)) || file.size > 1024 * 1024) {
-          problems.push(`${file.name}: use a supported text file up to 1 MiB.`); continue;
+        const ext = this.extension(file.name);
+        const big = ext === 'pdf' || ext === 'zip';
+        if (!['txt', 'md', 'json', 'csv', 'pdf', 'zip'].includes(ext) || file.size > (big ? 20 : 1) * 1024 * 1024) {
+          problems.push(`${file.name}: PDF, ZIP or a text file (.txt/.md/.json/.csv), up to ${big ? '20' : '1'} MiB.`); continue;
         }
         try {
-          const saved = await this.api.uploadOrganizerFile(session, file); count++;
-          if (!this.destroyed && session === this.sessionId) this.fileUploaded.emit(saved);
-        } catch { problems.push(`${file.name}: upload failed. Check UTF-8 format and retry.`); }
+          const saved = await this.api.uploadOrganizerFile(session, file); count += saved.length;
+          if (!this.destroyed && session === this.sessionId && saved.length) this.fileUploaded.emit(saved[0]);
+        } catch (e: any) { problems.push(`${file.name}: ${e?.error?.error ?? 'upload failed. Check the file and retry.'}`); }
       }
       if (!this.destroyed && session === this.sessionId) {
         await this.load(); this.uploadMessage.set(count ? `Uploaded ${count} file${count === 1 ? '' : 's'}.` : '');

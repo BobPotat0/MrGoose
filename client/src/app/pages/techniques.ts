@@ -3,10 +3,12 @@ import { FormsModule } from '@angular/forms';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { TechniqueDto, TechniqueTagDto } from '../models';
+import { ChipComponent } from '../ui/chip.component';
+import { LoadingComponent } from '../ui/loading.component';
 
 @Component({
   selector: 'mg-techniques',
-  imports: [FormsModule],
+  imports: [FormsModule, ChipComponent, LoadingComponent],
   templateUrl: './techniques.html',
   styleUrl: './library-page.css',
 })

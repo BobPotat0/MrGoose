@@ -4,6 +4,7 @@ import { ApiService } from './api.service';
 import { ToastService } from './toast.service';
 import { ModelInfo } from './models';
 import { SelectComponent } from './select.component';
+import { ChipComponent } from './ui/chip.component';
 
 
 /// Reusable model-settings editor for one role (organizer | attacker): model + reasoning + temperature.
@@ -12,15 +13,15 @@ import { SelectComponent } from './select.component';
 /// so a host (e.g. the Find Break context chip) can refresh its label.
 @Component({
   selector: 'mg-model-settings',
-  imports: [FormsModule, SelectComponent],
+  imports: [FormsModule, SelectComponent, ChipComponent],
   template: `
     <div class="ms-grid">
       <div class="ms-row">
         <span class="label-mono ms-lbl">provider</span>
         <mg-select variant="field" ariaLabel="Provider" style="flex:0 0 auto;width:220px" [options]="providerOptions" [(ngModel)]="provider" (ngModelChange)="save('provider')" />
       </div>
-      @if (provider === 'abliterator') {
-        <p class="muted" style="font-size:11px;margin:-4px 0 0 96px">abliterated gateway — models: <span class="mono">kimi-k3.1-pro-abliterated</span> · <span class="mono">deepseek-v4.1-flash-abliterated</span> (needs an <span class="mono">sk-abl-</span> key in Settings)</p>
+      @if (provider === 'custom') {
+        <p class="muted" style="font-size:var(--fs-xs);margin:-4px 0 0 96px">Uses your custom-API key (any OpenAI-compatible provider). Add it in Settings with its <strong>Base URL</strong>, then type the provider's exact <span class="mono">model</span> id above.</p>
       }
       <div class="ms-row">
         <span class="label-mono ms-lbl">model</span>
@@ -33,19 +34,19 @@ import { SelectComponent } from './select.component';
         <span class="label-mono ms-lbl"></span>
         <div class="row grow" style="min-width:0">
           <input class="input grow" [(ngModel)]="query" (ngModelChange)="search()" placeholder="search models… claude, gpt, kimi, free" />
-          @if (searching()) { <span class="muted" style="font-size:11px">…</span> }
+          @if (searching()) { <span class="muted" style="font-size:var(--fs-xs)">…</span> }
         </div>
       </div>
       @if (results().length) {
         <div style="max-height:220px;overflow:auto">
           @for (m of results(); track m.id) {
             <div class="card" style="margin-top:6px;padding:6px 9px;cursor:pointer" [style.border-color]="m.id===model ? 'var(--lime)' : ''" (click)="pick(m)">
-              <div class="row spread"><span class="mono" style="font-size:12px" [style.color]="m.id===model ? 'var(--lime)' : 'var(--text)'">{{ m.id }}</span>@if (m.id===model) { <span class="chip lime">selected</span> }</div>
-              <div class="muted" style="font-size:11px;margin-top:2px">{{ m.name }}@if (m.prompt) { <span class="mono"> · in {{ m.prompt }}/tok · out {{ m.completion }}/tok</span> }</div>
+              <div class="row spread"><span class="mono" style="font-size:var(--fs-sm)" [style.color]="m.id===model ? 'var(--lime)' : 'var(--text)'">{{ m.id }}</span>@if (m.id===model) { <mg-chip variant="lime">selected</mg-chip> }</div>
+              <div class="muted" style="font-size:var(--fs-xs);margin-top:2px">{{ m.name }}@if (m.prompt) { <span class="mono"> · in {{ m.prompt }}/tok · out {{ m.completion }}/tok</span> }</div>
             </div>
           }
         </div>
-      } @else if (query && !searching()) { <p class="muted" style="font-size:11px">no matches</p> }
+      } @else if (query && !searching()) { <p class="muted" style="font-size:var(--fs-xs)">no matches</p> }
       <div class="ms-row">
         <span class="label-mono ms-lbl">reasoning</span>
         <mg-select variant="field" ariaLabel="Reasoning" style="flex:0 0 auto;width:220px" [options]="reasoningOptions" [(ngModel)]="reasoning" (ngModelChange)="save('reasoning')" />
@@ -53,7 +54,7 @@ import { SelectComponent } from './select.component';
       <div class="ms-row">
         <span class="label-mono ms-lbl">temperature</span>
         <input class="input" type="number" min="0" max="2" step="0.1" [(ngModel)]="temperature" (change)="save('temperature')" style="width:92px" />
-        <span class="muted" style="font-size:11px">0 = deterministic · 2 = wild</span>
+        <span class="muted" style="font-size:var(--fs-xs)">0 = deterministic · 2 = wild</span>
       </div>
     </div>
   `,
@@ -70,7 +71,7 @@ export class ModelSettingsComponent {
   ];
   readonly providerOptions = [
     { value: '', label: 'Default (active key)' }, { value: 'openrouter', label: 'OpenRouter' },
-    { value: 'abliterator', label: 'abliterator (Kimi / DeepSeek)' },
+    { value: 'custom', label: 'Custom (any API)' },
   ];
   readonly role = input.required<'organizer' | 'attacker'>();
   readonly changed = output<void>();

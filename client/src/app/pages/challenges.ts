@@ -6,10 +6,12 @@ import { ChallengeSummary, ChallengeDetail, ScenarioDto } from '../models';
 import { SelectComponent } from '../select.component';
 import { ContextStore } from '../context.store';
 import { challengeSlugFromUrl, nameFromSlug, newChallengeSlug } from '../challenge-link';
+import { ChipComponent } from '../ui/chip.component';
+import { LoadingComponent } from '../ui/loading.component';
 
 @Component({
   selector: 'mg-challenges',
-  imports: [FormsModule, SelectComponent],
+  imports: [FormsModule, SelectComponent, ChipComponent, LoadingComponent],
   templateUrl: './challenges.html',
   styleUrl: './library-page.css',
 })

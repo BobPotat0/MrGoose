@@ -19,9 +19,9 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 <h3 align="center">Download the latest release</h3>
 
 <p align="center">
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.5-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.5-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.0.5-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
   <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
 </p>
 
@@ -144,10 +144,9 @@ The stack is Electron, Angular and an ASP.NET Core (.NET 10) backend with SQLite
 
 Found a bug or have an idea for a feature? Come say hi on the [Mr Goose Discord](https://discord.gg/dKuH6qms5y). Issues and pull requests on GitHub are welcome too.
 
-## Known limits
+## Known limit
 
 - The apps aren't code-signed yet. On macOS that also means no automatic updates, and the Mac builds haven't been tried on a real Mac for this release.
-- Launch results are not read back into the agent yet; they stay on the Arena page.
 
 ---
 

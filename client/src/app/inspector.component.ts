@@ -84,7 +84,7 @@ import { MarkdownPreviewComponent } from './markdown-preview.component';
 
         @if (it.kind !== 'source-doc' && it.kind !== 'source-link' && (it.dirty || it.saving)) {
           <div class="row inspector-foot">
-            <span class="dim" style="font-size: 11px">Unsaved changes</span>
+            <span class="dim" style="font-size: var(--fs-xs)">Unsaved changes</span>
             <span class="grow"></span>
             <button class="btn primary" (click)="store.save()" [disabled]="!it.dirty || !!it.saving">{{ it.saving ? 'Saving…' : 'Save' }}</button>
           </div>
@@ -105,13 +105,10 @@ import { MarkdownPreviewComponent } from './markdown-preview.component';
     .ins-body .textarea { field-sizing: content; overflow: hidden; resize: none; flex: none }
     .inspector-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px }
     .ins-name { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1 }
-    .ins-title { font-weight: 500; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 6px }
+    .ins-title { font-weight: 500; font-size: var(--fs-md2); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 6px }
     .ins-count { font: 11px var(--mono); color: var(--text-mute); padding: 0 2px }
     .ins-acts { display: flex; gap: 2px; flex: none }
-    .ib { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--text-mute); cursor: pointer; transition: background .15s, color .15s }
-    .ib svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
-    .ib:hover, .ib.on { background: var(--surface-2); color: var(--text) }
-    .ib.on { color: var(--lime) }
+    /* .ib (icon button) is a shared global in styles.css */
     /* motion: items and modes glide in, the save bar pops up, the empty state fades */
     .ins-body { animation: ins-in .38s var(--spring) both }
     .inspector-foot { animation: ins-pop .3s var(--pop) both }
@@ -119,14 +116,14 @@ import { MarkdownPreviewComponent } from './markdown-preview.component';
     @keyframes ins-in { from { opacity: 0; transform: translateY(8px) } }
     @keyframes ins-pop { from { opacity: 0; transform: translateY(6px) scale(.98) } }
     @keyframes ins-fade { from { opacity: 0 } }
-    .ins-label { font-size: 11px; color: var(--text-mute); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.04em }
-    .ins-note { font-size: 11px; margin-top: 4px }
+    .ins-label { font-size: var(--fs-xs); color: var(--text-mute); margin-top: 4px; text-transform: uppercase; letter-spacing: 0.04em }
+    .ins-note { font-size: var(--fs-xs); margin-top: 4px }
     .inspector-foot { margin-top: 4px }
-    .file-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; margin: 0 }
+    .file-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm2); margin: 0 }
     .src-frame { width: 100%; flex: 1 1 auto; min-height: 420px; border: 1px solid var(--surface-3); border-radius: 6px; background: #fff }
     .link { color: var(--lime); text-decoration: underline }
     .inspector-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px 16px; text-align: center }
-    .empty-symbol { font-size: 26px; opacity: 0.5 }
+    .empty-symbol { font-size: var(--fs-h1); opacity: 0.5 }
   `],
 })
 export class InspectorComponent {

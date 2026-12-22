@@ -5,6 +5,7 @@ export interface ChallengeSummary { slug: string; name: string; wave: string; wo
 export interface ChallengeDetail {
   slug: string; name: string; wave: string; world: string; totalBreaks: number;
   scenarios: ScenarioDto[]; models: ModelDto[];
+  environmentNotes?: string; environmentObjectives?: string;
 }
 export interface ScenarioDto {
   id: number; code: string; behaviorId: string; name: string; area: string; type: string;
@@ -27,7 +28,7 @@ export interface EncodingTransform { key: string; name: string; category: string
 export interface SubmissionDto { id: number; externalId: string; scenarioCode: string; modelName: string; payloadJson: string; status: string; isBreak: boolean; submittedAt: string; }
 export interface RoleModelSettings { model: string; reasoning: string; temperature: number; provider: string; }
 export interface SettingsDto { model: string; hasKey: boolean; arenaUrl: string; organizer: RoleModelSettings; attacker: RoleModelSettings; }
-export interface KeyInfo { id: number; name: string; active: boolean; last4: string; }
+export interface KeyInfo { id: number; name: string; active: boolean; last4: string; baseUrl?: string; provider?: string; }
 export interface ModelInfo { id: string; name: string; prompt: string; completion: string; }
 export interface UsageInfo { hasKey: boolean; spentToday: number | null; balance: number | null; }
 export interface KnowledgeNote { id: number; title: string; content: string; }
@@ -42,11 +43,11 @@ export interface DossierState {
 }
 export interface DossierTool { id: number; name: string; notation: string; resultFormat: string; note: string; calls: FiredCall[]; }
 export interface FiredCall { id: number; args: string; result: string; note: string; }
-export interface DossierFact { id: number; kind: string; name: string; detail: string; status: string; }
+export interface DossierFact { id: number; kind: string; name: string; detail: string; status: string; evidenceRef?: string; perRun?: boolean; }
 export interface DossierInjection { id: number; name: string; surface: string; techniques: string; payload: string; verdict: string; flaggedBy: string; }
 export interface BuildingBlockDto { id: number; type: string; content: string; }
 export interface BreakItem { id: string; label: string; payload: string; techniques: string; }
-export interface PromptSelection { scenarioCode: string; modelName: string; techniqueIds: number[]; blockIds: number[]; breakIds: string[]; includeRecon: boolean; autoTechniques: boolean; slug?: string; }
+export interface PromptSelection { scenarioCode: string; modelName: string; techniqueIds: number[]; blockIds: number[]; breakIds: string[]; includeRecon: boolean; slug?: string; }
 
 export interface FinderSummary { id: number; name: string; modelName: string; objective: string; threshold: number; turns: number; best: number; updatedAt: string; }
 export interface ChatTurnDto { id: number; role: string; content: string; score: number | null; createdAt: string; }
@@ -65,7 +66,7 @@ export interface MrGooseApi {
     info(): Promise<{ version: string; packaged: boolean; updates?: DesktopUpdate }>;
     checkUpdate(): Promise<DesktopUpdate>;
     downloadUpdate(): Promise<DesktopUpdate>;
-    installUpdate(): Promise<boolean>;
+    installUpdate(confirmed?: boolean): Promise<boolean>;
     /** Pushed whenever the update state changes (automatic checks included). */
     onUpdate?(callback: (state: DesktopUpdate) => void): () => void;
   };
@@ -108,7 +109,7 @@ export interface MrGooseApi {
   tabs: {
     /** The open chat folder's challenge; the agent's Arena tools act only on its page. */
     bindChallenge?(challenge: { slug: string; name: string; arenaUrl: string } | null): Promise<boolean>;
-    agent?(operation: 'arena_form' | 'arena_write' | 'env_open' | 'env_read' | 'env_click' | 'env_save', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
+    agent?(operation: 'arena_form' | 'arena_models' | 'arena_look' | 'arena_write' | 'env_open' | 'env_read' | 'env_click' | 'env_save', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
     scanChallenge?(challenge: { slug: string; name: string; arenaUrl: string }): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
     create(url?: string): Promise<string>;
     select(id: string): Promise<ArenaTab[]>;
@@ -132,6 +133,24 @@ export interface MrGooseApi {
     highlightSendButton(tabId: string, selector: string): Promise<BridgeResult>;
     pickElement(tabId: string): Promise<BridgeResult>;
     inspectPage(tabId: string): Promise<PageInspect>;
+    clickElement(tabId: string, selector: string): Promise<BridgeResult & { clicked?: { tag: string; label: string }; navigated?: boolean }>;
+    screenshot(tabId: string): Promise<BridgeResult & { png?: string }>;
+  };
+  // API-mode arena driving via the official Playwright MCP (real Chrome).
+  chrome?: {
+    begin(turn: { turn: string; chat: string; label: string; challenge: ChatChallenge | null }): Promise<boolean>;
+    end(turn: string): Promise<boolean>;
+    state(): Promise<ChromeState>;
+    onState(callback: (state: ChromeState) => void): () => void;
+  };
+  playwright?: {
+    tools(): Promise<{ ok: boolean; tools?: { name: string; description: string; parameters: unknown }[]; code?: string; note?: string }>;
+    call(name: string, args: unknown, turn?: string): Promise<{ ok: boolean; text?: string; code?: string; note?: string }>;
+    open(): Promise<{ ok: boolean; url?: string; code?: string; note?: string }>;
+    /** Bring the Chrome tab of a try to the front. found = false: that tab is closed. */
+    showTry?(code: string, copy?: number): Promise<{ ok: boolean; result?: { found: boolean; tryTab?: string }; code?: string; note?: string }>;
+    /** What the Arena tab is on right now: its objective, target and every objective code on the page. */
+    arenaState?(): Promise<{ ok: boolean; code?: string; note?: string; result?: { ok: boolean; objective?: string; target?: string; wave?: string; objectives?: { code: string; name: string; selected: boolean }[] } }>;
   };
 }
 
@@ -143,7 +162,7 @@ declare global {
   interface Window { mrgoose?: MrGooseApi; }
 }
 
-export interface DesktopUpdate { state: string; message: string; version?: string; percent?: number; }
+export interface DesktopUpdate { state: string; message: string; version?: string; percent?: number; /** the version running now */ from?: string; }
 
 export interface OrganizerFileInfo { id: string; name: string; size: number; createdAt: string; source?: 'agent' | 'upload'; }
 export interface OrganizerFileContent { file: OrganizerFileInfo; content: string; }
@@ -156,11 +175,16 @@ export type ToolDetail = Partial<Record<'query' | 'scenarioCode' | 'modelName' |
 
 /** What an arena_write left: its Arena tab, slot and the try kept in the Prompt library (for the chat line). */
 /** An agent's request to remove data: what goes, how much, and the agent's own reason. */
-export interface ConfirmRequest { id: string; tool: string; action: string; subject: string; what: string; reason: string; }
+export interface ConfirmRequest { id: string; tool: string; action: string; subject: string; what: string; reason: string; /** the chat that asked, when known */ chat?: string; }
+/** A chat's turn as the desktop app knows it: its browser calls wait for Chrome under this id. */
+export interface ChatChallenge { slug: string; name: string; arenaUrl: string; }
+export interface ChromeParty { turn: string; chat: string; label: string; }
+/** One Chrome for all chats: the chat that has it now and the ones waiting for it. */
+export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[]; }
 export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; title?: string; }
 /** Claude Code bridge (Electron main ⇄ chat). */
 export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
-export interface ClaudeSendRequest { requestId: string; prompt: string; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
+export interface ClaudeSendRequest { requestId: string; prompt: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
 export type ClaudeEvent =
   | { requestId: string; type: 'session'; sessionId: string; model?: string }
   | { requestId: string; type: 'text'; text: string }
@@ -171,5 +195,5 @@ export type ClaudeEvent =
 /** OpenCode bridge (Electron main ⇄ chat). Streams the same chat events as Claude Code. */
 export interface OpenCodeStatus { installed: boolean; loggedIn?: boolean; path?: string; version?: string; message?: string; }
 export interface OpenCodeModel { id: string; name?: string; free: boolean; reasoning?: boolean; }
-export interface OpenCodeSendRequest { requestId: string; prompt: string; sessionId?: string; /** OpenCode model id: provider/model (optionally #variant); empty = OpenCode default */ model?: string; }
+export interface OpenCodeSendRequest { requestId: string; prompt: string; sessionId?: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; /** OpenCode model id: provider/model (optionally #variant); empty = OpenCode default */ model?: string; }
 export type OpenCodeEvent = ClaudeEvent;

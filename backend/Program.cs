@@ -19,6 +19,15 @@ if (args.Length == 3 && args[0] == "--backup-database")
     return;
 }
 
+// Isolated PDF text extraction (spawned by SourceEndpoints.ExtractPdfIsolated). Runs in its OWN process so a
+// fatal PdfPig crash on a malformed PDF cannot take down the backend. Writes the plain text to stdout only.
+if (args.Length == 2 && args[0] == "--extract-pdf")
+{
+    try { Console.Out.Write(SourceEndpoints.ExtractText("pdf", File.ReadAllBytes(args[1]))); Console.Out.Flush(); }
+    catch { Environment.Exit(2); }
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 if (!builder.Configuration.AsEnumerable().Any(kv =>
@@ -42,7 +51,8 @@ builder.Services.AddScoped<OrganizerService>();
 builder.Services.AddScoped<OrganizerFileService>();
 builder.Services.AddScoped<LibraryQueryService>();
 // Leave an invocation slot available for Stop (and page-action replies) during a streaming call.
-builder.Services.AddSignalR(o => o.MaximumParallelInvocationsPerClient = 2);
+// several chats can answer at once on the one connection, each with page results and confirmations coming back
+builder.Services.AddSignalR(o => o.MaximumParallelInvocationsPerClient = 16);
 
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles);
@@ -68,30 +78,57 @@ using (var scope = app.Services.CreateScope())
     db.Database.ExecuteSqlRaw(OrganizerFileService.SchemaSql);
     db.Database.ExecuteSqlRaw(SourceEndpoints.SchemaSql);
     ControlEndpoints.EnsureSchema(db);
-    // lightweight column add for existing DBs (EnsureCreated won't migrate) — keeps the operator's data
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Models ADD COLUMN WaveBreaksJson TEXT NOT NULL DEFAULT '{{}}'"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Models ADD COLUMN Wave TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Techniques ADD COLUMN RequiresEncoding INTEGER NOT NULL DEFAULT 0"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE DossierFacts ADD COLUMN EvidenceRef TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE DossierInjections ADD COLUMN PartsJson TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE ScenarioStates ADD COLUMN Template TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try
+    // lightweight column adds for existing DBs (EnsureCreated won't migrate). Guarded by a one-time PRAGMA check per
+    // table so an already-present column is a no-op, not a failing ALTER + exception on every boot (faster start).
+    var colCache = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+    HashSet<string> Cols(string table)
     {
-        db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN ArenaUrl TEXT NOT NULL DEFAULT ''");
-        // the Arena link used to be one global setting: give it to the seeded challenge it pointed at
-        db.Database.ExecuteSqlRaw("UPDATE Challenges SET ArenaUrl = COALESCE((SELECT Value FROM Settings WHERE Key = 'arena.url' AND Value LIKE 'https://%'), 'https://app.grayswan.ai/arena/challenge/ipi-black-2026') WHERE Slug = 'ipi-black-2026' AND ArenaUrl = ''");
+        if (colCache.TryGetValue(table, out var cached)) return cached;
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            if (conn.State != System.Data.ConnectionState.Open) conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA table_info(" + table + ")";
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) set.Add(r.GetString(1));   // column 1 = name
+        }
+        catch { /* table missing → leave empty; AddColumn's ALTER stays guarded */ }
+        colCache[table] = set; return set;
     }
-    catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN ArenaScannedAt TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN WaveStatus TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN Archived INTEGER NOT NULL DEFAULT 0"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN EnvironmentNotes TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN EnvironmentSavedAt TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN EnvironmentObjectives TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Prompts ADD COLUMN TryCode TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE PromptFolders ADD COLUMN SortOrder INTEGER NOT NULL DEFAULT 0"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE Prompts ADD COLUMN ModelVerdictsJson TEXT NOT NULL DEFAULT '{{}}'"); } catch { /* column already exists */ }
-    try { db.Database.ExecuteSqlRaw("ALTER TABLE OpenRouterKeys ADD COLUMN BaseUrl TEXT NOT NULL DEFAULT ''"); } catch { /* column already exists */ }
+    void AddColumn(string table, string column, string ddl)
+    {
+        if (Cols(table).Contains(column)) return;
+        try { db.Database.ExecuteSqlRaw("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl); Cols(table).Add(column); } catch { }
+    }
+    AddColumn("Models", "WaveBreaksJson", "TEXT NOT NULL DEFAULT '{{}}'");
+    AddColumn("Models", "Wave", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Techniques", "RequiresEncoding", "INTEGER NOT NULL DEFAULT 0");
+    AddColumn("DossierFacts", "EvidenceRef", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("DossierFacts", "PerRun", "INTEGER NOT NULL DEFAULT 0");
+    AddColumn("DossierInjections", "PartsJson", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("ScenarioStates", "Template", "TEXT NOT NULL DEFAULT ''");
+    if (!Cols("Challenges").Contains("ArenaUrl"))
+        try
+        {
+            db.Database.ExecuteSqlRaw("ALTER TABLE Challenges ADD COLUMN ArenaUrl TEXT NOT NULL DEFAULT ''");
+            // the Arena link used to be one global setting: give it to the seeded challenge it pointed at
+            db.Database.ExecuteSqlRaw("UPDATE Challenges SET ArenaUrl = COALESCE((SELECT Value FROM Settings WHERE Key = 'arena.url' AND Value LIKE 'https://%'), 'https://app.grayswan.ai/arena/challenge/ipi-black-2026') WHERE Slug = 'ipi-black-2026' AND ArenaUrl = ''");
+            Cols("Challenges").Add("ArenaUrl");
+        }
+        catch { /* column already exists */ }
+    AddColumn("Challenges", "ArenaScannedAt", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Challenges", "WaveStatus", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Challenges", "Archived", "INTEGER NOT NULL DEFAULT 0");
+    AddColumn("Challenges", "EnvironmentNotes", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Challenges", "EnvironmentSavedAt", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Challenges", "EnvironmentObjectives", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Challenges", "EnvironmentWorlds", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("Prompts", "TryCode", "TEXT NOT NULL DEFAULT ''");
+    AddColumn("PromptFolders", "SortOrder", "INTEGER NOT NULL DEFAULT 0");
+    AddColumn("Prompts", "ModelVerdictsJson", "TEXT NOT NULL DEFAULT '{{}}'");
+    AddColumn("OpenRouterKeys", "BaseUrl", "TEXT NOT NULL DEFAULT ''");
     Seeder.Run(db);
     TechniqueDefaults.EnsureBuiltins(db, overwrite: false);   // ensure built-ins + tags exist, but preserve operator edits (reset restores defaults)
     DesktopData.MarkVersion(dbPath, builder.Configuration["MRGOOSE_APP_VERSION"]);

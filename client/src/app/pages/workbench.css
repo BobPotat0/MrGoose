@@ -43,7 +43,7 @@
 }
 .context-pickers label,
 .challenge-picker {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
   display: grid;
   gap: 5px;
@@ -64,7 +64,7 @@
   flex: 1;
 }
 .field-summary {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 .field-summary strong {
@@ -101,11 +101,11 @@
 .matrix-title h2,
 .recon-grid h2,
 .source-card h2 {
-  font-size: 15px;
+  font-size: var(--fs-xl);
 }
 .import-body p,
 .matrix-title p {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
   margin-top: 5px;
 }
@@ -165,7 +165,7 @@
   z-index: 1;
 }
 .matrix td.left {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 7px;
   overflow-wrap: anywhere;
 }
@@ -210,7 +210,7 @@
 .fact-entry summary,
 .target-details summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 .fact-entry .row {
@@ -230,7 +230,7 @@
 }
 .recon-grid p,
 .recon-grid pre {
-  font-size: 12.5px;
+  font-size: var(--fs-sm2);
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
@@ -249,12 +249,40 @@
   cursor: pointer;
 }
 .flow-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 12px 0 18px;
 }
 .attack-workspace {
   height: 76vh;
   min-height: 620px;
   gap: 0;
+}
+/* session history column (left of the arena/craft split) */
+.attack-sessions {
+  flex: none;
+  width: 236px;
+  min-width: 236px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-right: 12px;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  transition: width .25s var(--spring), min-width .25s var(--spring), margin-right .25s var(--spring), opacity .2s;
+}
+.attack-sessions.closed {
+  width: 0;
+  min-width: 0;
+  margin-right: 0;
+  border-color: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+.attack-sessions mg-session-sidebar {
+  flex: 1;
+  min-height: 0;
 }
 .arena-panel {
   flex: 0 0 auto;
@@ -290,7 +318,7 @@
   justify-content: space-between;
   gap: 6px;
   text-align: left;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 8px;
 }
 .source-grid span {
@@ -298,7 +326,7 @@
 }
 .context-hint,
 .recon-option {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
 }
 .recon-option {
@@ -312,7 +340,7 @@
   overflow: auto;
 }
 .craft-transcript > p {
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.7;
 }
 .craft-controls {
@@ -320,7 +348,7 @@
 }
 .compose-actions {
   margin: 8px 0 14px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .payload-actions,
 .record-actions {
@@ -333,7 +361,7 @@
 }
 .payload-actions .btn {
   padding: 6px 9px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .target-details {
   padding: 12px 0;
@@ -356,7 +384,7 @@
   min-width: 96px;
 }
 .stat-card .stat-num {
-  font-size: 22px;
+  font-size: var(--fs-h2);
   font-weight: 600;
   color: var(--text);
 }
@@ -368,7 +396,7 @@
 }
 .batch-actions .btn {
   padding: 6px 9px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 .batch-list {
   display: flex;
@@ -390,22 +418,9 @@
 }
 .dossier-summary {
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.7;
   margin-top: 12px;
-}
-.overlay-back {
-  position: fixed;
-  inset: 0;
-  background: #08080cd1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 60;
-  padding: 20px;
-}
-.tool-dialog {
-  padding: 22px;
 }
 .workbench-page button:focus-visible,
 .workbench-page summary:focus-visible,
@@ -477,4 +492,18 @@
 }
 .context-pickers mg-select {
   width: 240px;
+}
+
+/* live "attacker working" pulse dot (streaming indicator) */
+.mg-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+  animation: mg-pulse 1.1s ease-in-out infinite;
+}
+@keyframes mg-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.3; transform: scale(0.65); }
 }

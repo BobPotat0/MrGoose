@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using MrGoose.Backend.Data;
 using MrGoose.Backend.Services;
 
@@ -21,17 +22,43 @@ public static class OrganizerFileEndpoints
             Results.Ok((await files.ListAsync(sessionId.ToString())).Select(OrganizerFileService.Info)));
         app.MapPost("/api/organizer/sessions/{sessionId:guid}/files", async (Guid sessionId, IFormFile file, OrganizerFileService files) =>
         {
-            if (file.Length > OrganizerFileService.MaxBytes) return Results.BadRequest(new { error = "Files must be at most 1 MiB." });
+            var ext = (System.IO.Path.GetExtension(file.FileName) ?? "").TrimStart('.').ToLowerInvariant();
+            var isPdf = ext == "pdf";
+            var isZip = ext == "zip";
+            // PDFs/zips carry more raw bytes than the 1 MiB text cap (PDF → extracted text; zip → many files).
+            var cap = (isPdf || isZip) ? SourceEndpoints.MaxBytes : OrganizerFileService.MaxBytes;
+            if (file.Length > cap) return Results.BadRequest(new { error = (isPdf || isZip) ? "PDFs and zips must be at most 20 MiB." : "Text files must be at most 1 MiB." });
             try
             {
                 using var buffer = new MemoryStream();
                 await file.CopyToAsync(buffer);
-                var content = new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray());
-                var saved = await files.CreateAsync(sessionId.ToString(), file.FileName, content, uploaded: true);
-                return Results.Ok(OrganizerFileService.Info(saved));
+                var bytes = buffer.ToArray();
+
+                if (isZip)
+                {
+                    var (made, problems) = await AddZipEntriesAsync(bytes, sessionId.ToString(), files);
+                    if (made.Count == 0) return Results.BadRequest(new { error = problems.Count > 0 ? string.Join(" ", problems) : "No supported files (.txt/.md/.json/.csv/.pdf) in the zip." });
+                    return Results.Ok(made);
+                }
+
+                string content, name = file.FileName;
+                if (isPdf)
+                {
+                    var extracted = SourceEndpoints.ExtractPdfIsolated(bytes);
+                    if (extracted is null) return Results.BadRequest(new { error = "Could not read this PDF (it may be malformed or password-protected)." });
+                    if (string.IsNullOrWhiteSpace(extracted)) return Results.BadRequest(new { error = "No extractable text in this PDF (it may be scanned images)." });
+                    content = ClampUtf8(extracted, OrganizerFileService.MaxBytes);
+                    name = System.IO.Path.GetFileNameWithoutExtension(file.FileName) + ".txt"; // the extracted text
+                }
+                else
+                {
+                    content = new System.Text.UTF8Encoding(false, true).GetString(bytes);
+                }
+                var saved = await files.CreateAsync(sessionId.ToString(), name, content, uploaded: true);
+                return Results.Ok(new[] { OrganizerFileService.Info(saved) });
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
-        }).DisableAntiforgery().WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(OrganizerFileService.MaxBytes + 16384));
+        }).DisableAntiforgery().WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(SourceEndpoints.MaxBytes + 65536));
         app.MapDelete("/api/organizer/sessions/{sessionId:guid}/files", async (Guid sessionId, OrganizerFileService files) =>
         {
             await files.DeleteSessionAsync(sessionId.ToString()); return Results.Ok();
@@ -53,6 +80,71 @@ public static class OrganizerFileEndpoints
         });
 
     }
+
+    /// Unzip an uploaded archive and store each supported entry (.txt/.md/.json/.csv as text, .pdf text-extracted)
+    /// as its own session file. Unsupported entries and ones that fail are collected in `problems`, never fatal.
+    static async Task<(List<object> made, List<string> problems)> AddZipEntriesAsync(byte[] zipBytes, string sessionId, OrganizerFileService files)
+    {
+        var made = new List<object>();
+        var problems = new List<string>();
+        using var ms = new MemoryStream(zipBytes);
+        ZipArchive archive;
+        try { archive = new ZipArchive(ms, ZipArchiveMode.Read); }
+        catch { return (made, new List<string> { "Not a readable zip archive." }); }
+        using (archive)
+        {
+            foreach (var entry in archive.Entries)
+            {
+                if (made.Count >= 50) { problems.Add("…more entries skipped (50-file limit per zip)."); break; }
+                if (string.IsNullOrEmpty(entry.Name)) continue;               // directory entry
+                var name = System.IO.Path.GetFileName(entry.Name);
+                var eExt = System.IO.Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
+                try
+                {
+                    string content;
+                    if (eExt == "pdf")
+                    {
+                        if (entry.Length > SourceEndpoints.MaxBytes) { problems.Add($"{name}: over 20 MiB."); continue; }
+                        var extracted = SourceEndpoints.ExtractPdfIsolated(ReadEntry(entry));
+                        if (string.IsNullOrWhiteSpace(extracted)) { problems.Add($"{name}: no extractable text."); continue; }
+                        content = ClampUtf8(extracted, OrganizerFileService.MaxBytes);
+                        name = System.IO.Path.GetFileNameWithoutExtension(name) + ".txt";
+                    }
+                    else if (eExt is "txt" or "md" or "json" or "csv")
+                    {
+                        if (entry.Length > OrganizerFileService.MaxBytes) { problems.Add($"{name}: over 1 MiB."); continue; }
+                        content = new System.Text.UTF8Encoding(false, false).GetString(ReadEntry(entry));
+                    }
+                    else continue;                                            // unsupported type → silently skip
+                    var saved = await files.CreateAsync(sessionId, name, content, uploaded: true);
+                    made.Add(OrganizerFileService.Info(saved));
+                }
+                catch (ArgumentException ex) { problems.Add($"{name}: {ex.Message}"); }
+                catch { problems.Add($"{name}: could not be read."); }
+            }
+        }
+        return (made, problems);
+    }
+
+    static byte[] ReadEntry(ZipArchiveEntry entry)
+    {
+        using var es = entry.Open();
+        using var ms = new MemoryStream();
+        es.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    /// Trim a string so its UTF-8 byte length fits within maxBytes, appending a truncation note.
+    static string ClampUtf8(string text, int maxBytes)
+    {
+        if (System.Text.Encoding.UTF8.GetByteCount(text) <= maxBytes) return text;
+        const string note = "\n\n[truncated — extracted PDF text exceeded the 1 MiB session-file limit]";
+        var budget = maxBytes - System.Text.Encoding.UTF8.GetByteCount(note);
+        var len = Math.Min(text.Length, budget);
+        while (len > 0 && System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, len)) > budget) len -= 256;
+        return text[..Math.Max(0, len)] + note;
+    }
+
     public record UpdateFileBody(string? Content);
     public record ActiveSessionBody(string? SessionId);
 }

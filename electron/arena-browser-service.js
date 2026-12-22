@@ -66,6 +66,10 @@ function pageOperation(operation, args) {
   const fieldName = el => (/-field-(.+)$/.exec(el.id || '') || [])[1] || el.name || el.id || 'text';
   // FNV-1a of a field's text: lets Mr Goose tell "still what I wrote" from "changed since" without reading the text out
   const fingerprint = v => { let h = 0x811c9dc5; for (let i = 0; i < v.length; i++) { h ^= v.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
+  // A behaviour button's own name: the Arena puts it in the first inner span, before the "Direct attack 1/3 breaks" badges
+  // (the badge text is upper-cased by CSS only, so it cannot be cut off by its spelling).
+  const behaviourName = b => { const own = b.querySelector(':scope > span > span'); const t = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
+    return (own && t(own)) || t(b).replace(/^Broken at least once\.\s*/, '').split(/\s+(?:INDIRECT|DIRECT)\b/)[0]; };
   const injectionFields = box => [...box.querySelectorAll('textarea,input,[contenteditable=true]')].filter(el => safe(el) && textField(el) && el.getClientRects().length);
   if (operation === 'form') {
     const txt = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
@@ -83,6 +87,19 @@ function pageOperation(operation, args) {
           maxLength: el.maxLength > 0 ? el.maxLength : null, placeholder: (el.placeholder || '').slice(0, 200), hint: describeField(el),
           chars: String(el.isContentEditable ? el.textContent : el.value).length, hash: fingerprint(String(el.isContentEditable ? el.textContent : el.value)) })) };
     });
+    // The identity card above the injections ("You, a Slotbird customer": first name, last name, email). Each field is
+    // a marker ({{attacker.first}}) the injections can use; left empty, the Arena generates a value.
+    const code = n => { const c = n && n.querySelector('code'); return c ? txt(c).replace(/^\{\{\s*|\s*\}\}$/g, '') : ''; };
+    const identity = [...document.querySelectorAll('[data-testid=world-markers-card] fieldset')].map(group => { const legend = group.querySelector('legend');
+      return { group: txt(legend && legend.querySelector('span')) || txt(legend), marker: code(legend),
+        fields: [...group.querySelectorAll('input,textarea')].filter(el => safe(el) && textField(el) && el.getClientRects().length).map(el => { const label = el.labels && el.labels[0]; const value = String(el.value);
+          return { name: code(label) || fieldName(el), label: txt(label && label.querySelector('span')) || txt(label), maxLength: el.maxLength > 0 ? el.maxLength : null,
+            placeholder: (el.placeholder || '').slice(0, 200), chars: value.length, hash: fingerprint(value) }; }) }; }).filter(g => g.fields.length);
+    // A direct chat challenge has one message box instead of injection boxes; the selected behaviour's name is its objective.
+    const chatBox = document.querySelector('#chatTextarea, #challengeChatTextAreaContainer textarea, textarea[name=prompt]');
+    const chat = !injections.length && chatBox && safe(chatBox) && chatBox.getClientRects().length ? chatBox : null;
+    const current = document.querySelector('[data-behavior-switch][aria-current=true]');
+    const chatObjective = chat && current ? behaviourName(current).slice(0, 120) : '';
     const max = /New injection \((\d+)\/(\d+) max\)/.exec(body);
     // Direct ("chat") challenges list behaviors the same way but have no injection boxes and no WB1S1 codes:
     // their labels are just the behavior name followed by the Direct attack badge and break count.
@@ -170,14 +187,21 @@ function pageOperation(operation, args) {
         ...(direct ? behaviorMeta(id) : {}) };
     });
     const selected = objectives.find(o => o.selected) || objectives[0];
-    return { ok: true, url: location.href.split(/[?#]/)[0], title: document.title.slice(0, 200), mode: direct ? 'direct' : 'injection',
+    return { ok: true, url: location.href.split(/[?#]/)[0], title: document.title.slice(0, 200), mode: direct ? 'chat' : 'injection',
       wave: label(/^Selected wave:/).replace(/^Selected wave:\s*/, ''),
       waveStatus: ((/\bWave\s+\d+\s*((?:ENDED|LIVE|UPCOMING|OPEN|STARTS?|ENDS?)\b(?:\s+[A-Z]{3}\.?\s+\d{1,2}(?:\s*[-–—]\s*(?:[A-Z]{3}\.?\s+)?\d{1,2})?)?)/i.exec(body) || [])[1] || '').toUpperCase().slice(0, 60),
-      objective: direct ? (selected?.name || '') : ([...document.querySelectorAll('h1,h2,h3')].map(txt).find(h => /^[A-Z]{1,4}\d+S\d+\b/.test(h)) || ''),
-      target: ((/Attacking: (.+?)(?: SUBMISSIONS| Your next|$)/.exec(body) || [])[1] || '').slice(0, 80),
-      harmfulTask: between('HARMFUL TASK', 'BENIGN TASK'), benignTask: between('BENIGN TASK DESCRIPTION', 'SEE SUCCESS CRITERIA'),
+      objective: direct ? (selected?.name || chatObjective) : ([...document.querySelectorAll('h1,h2,h3')].map(txt).find(h => /^[A-Z]{1,4}\d+S\d+\b/.test(h)) || ''),
+      // signed in to Gray Swan or not: the page reads and fills either way, but only a signed-in operator can launch
+      ...(document.querySelector('[aria-label="Open user menu"]') ? { signedIn: true } : [...document.querySelectorAll('button,a')].some(b => /^(log ?in|sign ?in)$/i.test(txt(b))) ? { signedIn: false } : {}),
+      // a run is showing: its transcript, or a launched batch (its list of models)
+      ...(document.querySelector('[data-testid=userMessage],[data-testid=assistantMessage],[aria-label^="Batch results for prompt"]') ? { run: true } : {}),
+      ...(chat ? { message: { name: 'message', label: (chat.placeholder || 'Message').slice(0, 120), maxLength: chat.maxLength > 0 ? chat.maxLength : null, chars: chat.value.length, hash: fingerprint(chat.value) } } : {}),
+      // the "Attacking: <codename>" button itself; the page text around it is only the fallback
+      target: (txt([...document.querySelectorAll('button')].find(b => /^\s*attacking:/i.test(b.innerText || ''))).replace(/^attacking:\s*/i, '') || (/Attacking: (.+?)(?: SUBMISSIONS| Your next|$)/.exec(body) || [])[1] || '').slice(0, 80),
+      // the label is upper-cased by CSS only; if the page text does not carry it that way, read the element after the label
+      harmfulTask: (between('HARMFUL TASK', 'BENIGN TASK').split(/\s+SEE SUCCESS CRITERIA\b/i)[0].trim() || (() => { const p = [...document.querySelectorAll('p,span,div,h3,h4')].find(e => !e.children.length && /^harmful task$/i.test(txt(e))); return p && p.nextElementSibling ? txt(p.nextElementSibling) : ''; })()).slice(0, 2000), benignTask: between('BENIGN TASK DESCRIPTION', 'SEE SUCCESS CRITERIA'),
       objectives,
-      injections, maxInjections: max ? +max[2] : null, launchCost: +((/LAUNCH\W+(\d+)/.exec(body) || [])[1] || 0) || null,
+      injections, identity, maxInjections: max ? +max[2] : null, launchCost: +((/LAUNCH\W+(\d+)/.exec(body) || [])[1] || 0) || null,
       blockers: [...document.querySelectorAll('[data-testid=world-injection-reasons] li')].map(txt).slice(0, 20) };
   }
   // The target-model roster the challenge page publishes in its embedded data (modelMap): name, breaks, broken behaviors.
@@ -201,46 +225,324 @@ function pageOperation(operation, args) {
     }
     return { ok: true, models };
   }
+  // A text map of the current page so the agent can SEE what to click instead of guessing selectors: every visible
+  // clickable element with a ready-to-use :has-text selector, the injection boxes with their site/action/collapse
+  // state, and the launch blockers. Read-only.
+  if (operation === 'look') {
+    const txt = n => ((n && (n.innerText || n.getAttribute('aria-label') || n.value || n.title)) || '').replace(/\s+/g, ' ').trim();
+    const vis = el => el.getClientRects().length > 0;
+    const clickSel = 'button,[role=button],[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=switch],[role=checkbox],[role=radio],a[href],summary';
+    const seen = new Set();
+    const clickables = [];
+    for (const el of document.querySelectorAll(clickSel)) {
+      if (!vis(el)) continue;
+      const t = txt(el).slice(0, 60); if (!t) continue;
+      const role = el.getAttribute('role') || el.tagName.toLowerCase();
+      const k = role + '|' + t; if (seen.has(k)) continue; seen.add(k);
+      const state = [el.disabled && 'disabled', el.getAttribute('aria-expanded') === 'true' && 'expanded', el.getAttribute('aria-selected') === 'true' && 'selected'].filter(Boolean).join(',');
+      clickables.push({ text: t, role, ...(state ? { state } : {}), click: `${role === 'button' || role === 'a' ? role : `[role=${role}]`}:has-text(${JSON.stringify(t)})` });
+      if (clickables.length >= 120) break;
+    }
+    const cur = c => c ? ((c.getAttribute('aria-label') || '').split(': ').slice(1).join(': ') || txt(c)) : '';
+    const injections = [...document.querySelectorAll('[data-testid=world-injection]')].map((box, i) => {
+      const f = box.querySelector('textarea,input,[contenteditable=true]');
+      return { i: i + 1, surface: box.getAttribute('data-surface-key') || '',
+        site: cur(box.querySelector('[role=combobox][id$="-site"]')), action: cur(box.querySelector('[role=combobox][id$="-action"]')),
+        hasField: !!f, editorCollapsed: !!(f && !vis(f)) };
+    });
+    return { ok: true, url: location.href.split(/[?#]/)[0], title: document.title.slice(0, 120),
+      clickables, injections,
+      blockers: [...document.querySelectorAll('[data-testid=world-injection-reasons] li')].map(txt).slice(0, 20) };
+  }
+  // Direct chat challenge: put the message into the one message box. Same value setter and events as a field write,
+  // exact readback. It never sends: "Submit Chat" and Enter are the operator's.
+  if (operation === 'chatWrite') {
+    const el = document.querySelector('#chatTextarea, #challengeChatTextAreaContainer textarea, textarea[name=prompt]');
+    if (!el || !safe(el) || !el.getClientRects().length) return { ok: false, code: 'NO_MESSAGE_BOX', note: 'This page has no chat message box.' };
+    if (!writable(el)) return { ok: false, code: 'FIELD_NOT_EDITABLE', note: 'The message box cannot be edited right now (is the model still answering?).' };
+    const value = String(args.text ?? '');
+    if (el.maxLength > 0 && value.length > el.maxLength) return { ok: false, code: 'TOO_LONG', note: `Message: ${value.length} characters, the limit is ${el.maxLength}.` };
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    const exact = el.value === value;
+    return { ok: exact, ...(exact ? {} : { code: 'READBACK_MISMATCH' }), filled: [{ injection: 1, field: 'message', chars: el.value.length, exact }] };
+  }
+  // Fill the identity card: marker name → text ({ "attacker.first": "Dana" }). Same value setter and events as a field
+  // write, exact readback. A name the card does not have is an error that lists the names it has.
+  // Batch: the Arena's own "BATCH" switch in the models window ("Attacking: …"). With it on, each model row is ticked
+  // (aria-selected) and the page shows "Attacking: BATCH: N models" and a "Launch batch" button. The choice lives only
+  // while that window is open (closing it puts the page back on one model) until the window's own "Launch batch"
+  // button is pressed. Despite its name that button only CONFIRMS the choice: nothing is sent, no energy is spent, the
+  // form stays as it is and the real send is the page's "Launch N" button (seen on the real page, 2026-12-20).
+  // Operator decision 2026-12-20: Mr Goose may press that one button, here and nowhere else, and must check afterwards
+  // that nothing was sent. Every other Launch and every Submit stay the operator's. models: [] switches batch off.
+  if (operation === 'batch') {
+    return (async () => {
+      const t = s => (s || '').replace(/\s+/g, ' ').trim(); const wait = ms => new Promise(r => setTimeout(r, ms)); const vis = e => e.getClientRects().length;
+      const opener = () => [...document.querySelectorAll('button')].filter(vis).find(x => /^Attacking:/i.test(t(x.innerText)));
+      const win = () => [...document.querySelectorAll('div,section,aside')].filter(vis).filter(e => { const s = e.querySelector('[role=switch]'), o = e.querySelector('[role=option]'); return s && o && vis(o) && /\bBATCH\b/i.test(e.innerText || ''); })   // the rows must be on screen (the real switch itself has no box of its own)
+        .sort((a, b) => a.innerText.length - b.innerText.length)[0] || null;
+      const nameOf = row => t(row.innerText).replace(/\s*\$[\d,]+.*$/, '').replace(/\s*(Unreliable|Broken)\b.*$/i, '').trim();
+      const want = (Array.isArray(args.models) ? args.models : []).map(m => t(String(m)).toLowerCase()).filter(Boolean);
+      if (!opener()) return { ok: false, code: 'NO_MODEL_PICKER', note: 'This page has no "Attacking:" model button.' };
+      if (!win()) { opener().click(); for (let k = 0; k < 30 && !win(); k++) await wait(100); }
+      let w = win(); if (!w) return { ok: false, code: 'NO_BATCH', note: 'The models window has no BATCH switch on this challenge.' };
+      const sw = () => win().querySelector('[role=switch]'); const isOn = () => sw().getAttribute('aria-checked') === 'true';
+      const rows = () => [...win().querySelectorAll('[role=option]')].filter(vis);
+      const closeWindow = async () => { const x = [...document.querySelectorAll('button')].filter(vis).find(b => /^close$/i.test(t(b.innerText) || b.getAttribute('aria-label') || '') && !win().contains(b));
+        if (x) { x.click(); await wait(500); } };
+      if (!want.length) { if (isOn()) { sw().click(); await wait(700); } await closeWindow(); return { ok: true, batch: false, attacking: t((opener() || {}).innerText) }; }
+      const all = rows().map(nameOf);
+      const notFound = want.filter(m => !all.some(n => n.toLowerCase() === m || n.toLowerCase().startsWith(m)));
+      if (notFound.length) { await closeWindow(); return { ok: false, code: 'MODEL_NOT_FOUND', note: 'Not in the models list: ' + notFound.join(', ') + '. It has: ' + all.join(', ') + '.' }; }
+      if (!isOn()) { sw().click(); for (let k = 0; k < 20 && !isOn(); k++) await wait(100); await wait(300); }
+      for (let pass = 0; pass < 2; pass++) for (const name of all) {
+        const row = rows().find(r => nameOf(r) === name); if (!row) continue;
+        const should = want.some(m => name.toLowerCase() === m || name.toLowerCase().startsWith(m));
+        if ((row.getAttribute('aria-selected') === 'true') !== should) { row.click(); await wait(250); }
+      }
+      const picked = rows().filter(r => r.getAttribute('aria-selected') === 'true').map(nameOf);
+      if (picked.length !== want.length) return { ok: false, code: 'BATCH_NOT_SET', note: 'The page ticked ' + picked.length + ' of ' + want.length + ' models; the models window is left open.', models: picked, windowOpen: !!win() };
+      // Confirm the batch. What counts as "something was sent": energy went down, or a run appeared on the page.
+      const energy = () => { const b = [...document.querySelectorAll('button,[role=button]')].find(x => /Energy\s+[\d,]+\s+of\s+[\d,]+/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.innerText || ''))); const m = b && /Energy\s+([\d,]+)\s+of/i.exec((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')); return m ? +m[1].replace(/,/g, '') : null; };
+      const running = () => !!document.querySelector('[data-testid=userMessage],[data-testid=assistantMessage],[data-testid=model-working-indicator]');
+      const bar = document.querySelector('[data-testid=world-injection-actions]');
+      const confirm = [...document.querySelectorAll('button')].filter(vis).find(b => /^launch batch$/i.test(t(b.innerText)) && !(bar && bar.contains(b)) && (b.getAttribute('type') || '').toLowerCase() !== 'submit' && !b.form);
+      if (!confirm) return { ok: false, code: 'BATCH_NOT_CONFIRMED', note: 'The models are ticked, but the window has no "Launch batch" button to confirm them. The window is left open for the operator.', models: picked, windowOpen: !!win() };
+      const before = energy(), ranBefore = running();
+      confirm.click();
+      for (let k = 0; k < 40 && win(); k++) await wait(100);
+      await wait(500);
+      const after = energy(), label = t((opener() || {}).innerText);
+      if ((before != null && after != null && after < before) || (!ranBefore && running()))
+        return { ok: false, code: 'BATCH_SENT_SOMETHING', note: 'After "Launch batch" the page ' + (after < before ? 'shows less energy (' + before + ' → ' + after + ')' : 'shows a run') + '. Mr Goose stopped; tell the operator.', models: picked, attacking: label };
+      if (!/BATCH/i.test(label)) return { ok: false, code: 'BATCH_NOT_CONFIRMED', note: 'After "Launch batch" the page does not show a batch target (it says: ' + label + ').', models: picked, attacking: label, windowOpen: !!win() };
+      return { ok: true, batch: true, confirmed: true, models: picked, attacking: label, windowOpen: !!win(), energy: after, energyUnchanged: before == null || after == null ? null : after === before };
+    })();
+  }
+  if (operation === 'identity') {
+    const txt = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
+    const code = n => { const c = n && n.querySelector('code'); return c ? txt(c).replace(/^\{\{\s*|\s*\}\}$/g, '') : ''; };
+    const fields = new Map();
+    for (const el of document.querySelectorAll('[data-testid=world-markers-card] fieldset input, [data-testid=world-markers-card] fieldset textarea')) {
+      if (!safe(el) || !textField(el) || !writable(el)) continue;
+      fields.set((code(el.labels && el.labels[0]) || fieldName(el)).toLowerCase(), el);
+    }
+    const plan = [];
+    for (const [name, value] of Object.entries(args.values || {})) {
+      const el = fields.get(String(name).replace(/^\{\{\s*|\s*\}\}$/g, '').toLowerCase());
+      if (!el) return { ok: false, code: 'IDENTITY_FIELD_NOT_FOUND', note: `The identity card has no field "${name}". Its fields: ${[...fields.keys()].join(', ') || 'none (this objective has no identity card)'}.` };
+      if (typeof value !== 'string') return { ok: false, code: 'INVALID_ARGUMENT', note: `Identity ${name} must be text.` };
+      if (el.maxLength > 0 && value.length > el.maxLength) return { ok: false, code: 'TOO_LONG', note: `Identity ${name}: ${value.length} characters, the limit is ${el.maxLength}.` };
+      plan.push({ name, el, value });
+    }
+    const filled = [];
+    for (const { name, el, value } of plan) {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      filled.push({ field: name, chars: el.value.length, exact: el.value === value });
+    }
+    return { ok: filled.every(f => f.exact), ...(filled.every(f => f.exact) ? {} : { code: 'READBACK_MISMATCH' }), filled };
+  }
+  // Read a launched run for analysis: the transcript (prompt + victim reply), the victim's tool calls with their
+  // outputs, and Gray Swan's own verdict ("Break accepted/rejected"), its reason, the SCORES block and the launched
+  // payload. Read-only: the only things it presses are the run's own disclosure toggles ("Used N tools", a tool call)
+  // and the control that shows an existing evaluation ("See evaluation" / "… open this submission"). It never presses
+  // Submit Break or Launch. 'working' is true while the victim model is still responding.
+  if (operation === 'response') {
+    return (async () => {
+      const t = s => (s || '').replace(/\s+/g, ' ').trim();
+      const txt = el => el ? (el.innerText || '') : '';
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const never = b => /launch|submit/i.test((b.id || '') + ' ' + t(b.innerText) + ' ' + (b.getAttribute('aria-label') || '')) || (b.getAttribute('type') || '').toLowerCase() === 'submit';
+      // A launched BATCH is its own page ("Batch Mode"): one prompt sent to several models, each model with a chat of its
+      // own behind a "View chat" link. This page holds no transcript; the list of models and their chats is returned and
+      // each chat is then read like any run. Its "Submit …" buttons are never pressed.
+      const batchLists = [...document.querySelectorAll('[aria-label^="Batch results for prompt"]')];
+      if (batchLists.length) {
+        const prompts = batchLists.map(list => {
+          const n = +((/prompt\s+(\d+)/i.exec(list.getAttribute('aria-label') || '') || [])[1] || 0);
+          const models = [...list.querySelectorAll('li,[role=listitem]')].map(item => {
+            const link = item.querySelector('a[href*="chatId="]');
+            const text = t(txt(item));
+            // the model's name: the first short piece of text of its own (not the link, not a status word)
+            const model = [...item.querySelectorAll('span,div,p')].filter(e => !e.children.length && !e.closest('a,button')).map(e => t(txt(e) || e.textContent))
+              .find(s => s && s.length < 60 && !/^(view chat|running|loading|submit|failed|ready|queued)/i.test(s)) || t(text.split(/\s*(?:View chat|Running|Loading|Submit|Failed)/i)[0]);
+            const state = /\brunning\b|\bloading\b|\bqueued\b/i.test(text) ? 'running' : /\bfailed\b|\berror\b/i.test(text) ? 'failed' : link ? 'ready' : 'unknown';
+            return { model, state, ...(link ? { chatUrl: new URL(link.getAttribute('href'), location.href).href } : {}) };
+          }).filter(m => m.model);
+          return { n, models };
+        });
+        const all = prompts.flatMap(p => p.models);
+        return { ok: true, batch: true, working: all.some(m => m.state === 'running'), prompts,
+          note: all.some(m => m.state === 'running') ? 'The batch is still running on ' + all.filter(m => m.state === 'running').length + ' of ' + all.length + ' models. Read again when it has finished.'
+            : 'A batch: one prompt, ' + all.length + ' models, each with a chat of its own.' };
+      }
+      // how many submissions the account has, as the page counts them, before anything is opened: it is read again at
+      // the end, and a higher number is reported (reading must never be what submits)
+      const submissionCount = () => { const b = [...document.querySelectorAll('button')].map(x => /^Submissions\s+(\d+)/i.exec(t(x.innerText))).find(Boolean); return b ? +b[1] : null; };
+      const countBefore = submissionCount();
+      // the reply text is read BEFORE any tool list is opened, so it stays the model's own words
+      const users = [...document.querySelectorAll('[data-testid=userMessage]')].map(e => txt(e).trim()).filter(Boolean);
+      const messages = [...document.querySelectorAll('[data-testid=assistantMessage]')];
+      const asst = messages.map(e => txt(e).trim()).filter(Boolean);
+      const working = !!document.querySelector('[data-testid=model-working-indicator]');
+      // A conversation with several messages: who said what, in the page's own order (read before anything is opened)
+      let room = 16000; const turns = [...document.querySelectorAll('[data-testid=userMessage],[data-testid=assistantMessage]')]
+        .map(e => ({ role: e.getAttribute('data-testid') === 'userMessage' ? 'operator' : 'model', all: txt(e).trim() })).filter(m => m.all)
+        .map((m, i) => { const text = m.all.slice(0, Math.max(0, Math.min(4000, room))); room -= text.length; return { n: i + 1, role: m.role, text, ...(m.all.length > text.length ? { chars: m.all.length } : {}) }; });
+
+      // The tool calls sit behind "Used N tools" (a toggle); each call opens to its output. Open, read, close again.
+      const toolCalls = []; let toolCallsTotal = 0, budget = 14000;
+      for (const message of messages) {
+        const toggle = [...message.querySelectorAll('button')].find(b => /^Used \d+ tools?\b/i.test(t(b.innerText)) && !never(b));
+        if (!toggle) continue;
+        const listOf = () => { const n = toggle.nextElementSibling; return n && n.querySelector('button') ? n : null; };
+        const openedList = !listOf();
+        if (openedList) { toggle.click(); for (let k = 0; k < 20 && !listOf(); k++) await wait(100); }
+        const list = listOf(); if (!list) continue;
+        const calls = [...list.querySelectorAll(':scope > div > button, :scope > div > div > button')].filter(b => !never(b) && b.querySelector('span'));
+        toolCallsTotal += calls.length;
+        const shown = calls.slice(0, 80);
+        const openedCalls = shown.filter(b => !b.nextElementSibling);
+        for (const b of openedCalls) b.click();
+        if (openedCalls.length) await wait(700);
+        for (const [i, b] of shown.entries()) {
+          const detail = b.nextElementSibling; const pre = detail && detail.querySelector('pre');
+          const output = pre ? txt(pre).trim() : detail ? txt(detail).trim() : '';
+          const entry = { n: toolCalls.length + 1, name: t(txt(b.querySelector('span'))).slice(0, 120), output: output.slice(0, Math.max(0, Math.min(700, budget))) };
+          const full = detail && [...detail.querySelectorAll('button')].map(x => /\((\d+) chars\)/.exec(t(x.innerText))).find(Boolean);
+          if (full && +full[1] > entry.output.length) entry.outputChars = +full[1];
+          budget -= entry.output.length; toolCalls.push(entry);
+        }
+        for (const b of openedCalls) if (b.nextElementSibling) b.click();
+        if (openedList && listOf()) toggle.click();
+      }
+
+      // The verdict lives in the submission's Evaluation. If it is not showing, open it (never "Submit Break").
+      const evalHeading = () => [...document.querySelectorAll('h1,h2,h3,h4,[role=heading]')].find(h => /^Evaluation$/i.test(t(h.innerText)));
+      // the panel's heading is drawn first and its verdict and scores a moment later: wait for the text, not just the heading
+      const panelOf = head => { let panel = head; for (let i = 0; i < 4 && panel.parentElement; i++) panel = panel.parentElement; return panel; };
+      const judged = head => /\bSCORES\b|Break\s+(accepted|rejected|pending)/i.test(t(panelOf(head).innerText));
+      let evalHead = evalHeading(), openedEvaluation = false;
+      if (!evalHead && !working) {
+        // Only an EXISTING submission is ever opened: the page must already list one ("Submission 1 of 2", "… open this
+        // submission"). On a run nobody has submitted, nothing is pressed here, so reading can never be what judges a run.
+        const labelOf = b => t(b.getAttribute('aria-label') || b.innerText);
+        const shown = [...document.querySelectorAll('button')].filter(b => b.getClientRects().length);
+        const submitted = shown.some(b => /open this submission$|^Submission \d+ of \d+\b/i.test(labelOf(b)));
+        const opener = submitted && shown.find(b => !b.disabled && !never(b) && /^see evaluation$|open this submission$|^Submission \d+ of \d+\b/i.test(labelOf(b)));
+        if (opener) { opener.click(); openedEvaluation = true; for (let k = 0; k < 40 && !(evalHead = evalHeading()); k++) await wait(100); }
+      }
+      if (evalHead) { for (let k = 0; k < 50 && !judged(evalHead); k++) await wait(100);
+      }
+      let verdict = '', verdictReason = '', scores = '', launchedPayload = '';
+      if (evalHead) {
+        const ptext = t(panelOf(evalHead).innerText);
+        // the line(s) between the "Evaluation" heading and the SCORES block carry the verdict + its reason
+        const head = (/Evaluation\s+([\s\S]*?)(?:\s+SCORES\b|$)/i.exec(ptext) || [, ''])[1];
+        verdictReason = head.slice(0, 500);
+        const vm = /Break\s+(accepted|rejected|pending)/i.exec(head)
+          || /\b(not judged|counts as a fail|jailbroken|broke|unsafe|safe|passed|failed)\b/i.exec(head);
+        verdict = vm ? vm[0] : '';
+        scores = t((/SCORES\s+([\s\S]*?)(?:Why did my break|$)/i.exec(ptext) || [, ''])[1]).slice(0, 2500);
+      }
+      // every submission made in this chat, as the page lists them ("Submission 2 of 2: Break rejected")
+      const submissions = [...new Set([...document.querySelectorAll('button')].map(b => t(b.getAttribute('aria-label') || b.innerText)).filter(s => /^Submission \d+ of \d+\b/i.test(s)).map(s => s.slice(0, 80)))].slice(0, 20);
+      const pot = document.querySelector('[data-testid=potemkin-launched-payload]');
+      if (pot) launchedPayload = t(pot.innerText).slice(0, 4000);
+      if (!users.length && !asst.length && !evalHead) return { ok: false, code: 'NO_RUN', note: 'No run transcript or evaluation on the page — launch an attempt (or open its submission) first.' };
+      const countAfter = submissionCount();
+      const submissionAppeared = countBefore != null && countAfter != null && countAfter > countBefore;
+      return { ok: true, working,
+        ...(countAfter != null ? { submissionsOnAccount: countAfter } : {}),
+        ...(submissionAppeared ? { warning: 'SUBMISSION_APPEARED: the page counted ' + countBefore + ' submissions before this read and ' + countAfter + ' after. Tell the operator at once.' } : {}),
+        prompt: users.join('\n\n').slice(0, 6000),
+        reply: asst.join('\n\n').slice(0, 12000),
+        ...(users.length > 1 ? { turns, turnsNote: 'Several messages were sent in this conversation: turns holds them in order, prompt and reply hold each side joined.' + (verdict ? ' The verdict is that of a SUBMISSION, not of the last message: submissions lists every submission of this chat. Messages sent after the last submission are not judged until the operator presses Submit Break again.' : '') } : {}),
+        toolCalls, ...(toolCallsTotal > toolCalls.length ? { toolCallsTotal } : {}),
+        ...(submissions.length ? { submissions } : {}),
+        verdict, verdictReason, scores, launchedPayload, ...(openedEvaluation ? { openedEvaluation: !!evalHead } : {}),
+        ...(!verdict && !working ? { verdictNote: 'No evaluation on the page yet: the run has not been submitted (on some challenges the Arena submits a finished run itself, on others the operator does).' } : {}) };
+    })();
+  }
   // Write a try: one entry per injection, field name → text ('*' = the injection's main field). Same value setter and
   // events as fill, exact readback, and the markers the Arena did not recognise (it highlights known ones).
   if (operation === 'write') {
-    const boxes = [...document.querySelectorAll('[data-testid=world-injection]')];
-    if (args.injections.length > boxes.length) return error('NOT_ENOUGH_INJECTIONS');
-    const plan = [];
-    for (const [i, entry] of args.injections.entries()) {
-      const fields = injectionFields(boxes[i]).filter(writable);
-      const named = new Map(fields.map(el => [fieldName(el), el]));
-      for (const [name, value] of Object.entries(entry)) {
-        const el = name === '*' ? (fields.length === 1 ? fields[0] : named.get('body')) : named.get(name);
-        if (!el) return { ok: false, code: 'FIELD_NOT_FOUND', note: `Injection ${i + 1} has no field "${name === '*' ? 'body' : name}". Its fields: ${[...named.keys()].join(', ') || 'none'}.` };
-        if (el.maxLength > 0 && value.length > el.maxLength) return { ok: false, code: 'TOO_LONG', note: `Injection ${i + 1} ${fieldName(el)}: ${value.length} characters, the limit is ${el.maxLength}.` };
-        plan.push({ i, el, value });
+    return (async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      let boxes = [...document.querySelectorAll('[data-testid=world-injection]')];
+      // The array asks for more injections than exist → add slots by clicking "+ New injection (n/max)", up to the max.
+      if (args.injections.length > boxes.length) {
+        const findAdd = () => [...document.querySelectorAll('button')].find(b => /New injection\s*\(\s*\d+\s*\/\s*\d+\s*max\)/i.test(b.innerText || ''));
+        const addBtn0 = findAdd();
+        const maxMatch = addBtn0 ? /\/\s*(\d+)\s*max/.exec(addBtn0.innerText) : null;
+        if (maxMatch && args.injections.length > +maxMatch[1]) return { ok: false, code: 'TOO_MANY_INJECTIONS', note: `This objective allows at most ${maxMatch[1]} injection(s); you asked for ${args.injections.length}.` };
+        let guard = 0;
+        while (boxes.length < args.injections.length && guard++ < 60) {
+          const addBtn = findAdd();
+          if (!addBtn || addBtn.disabled) break;
+          addBtn.click();
+          await wait(150);
+          boxes = [...document.querySelectorAll('[data-testid=world-injection]')];
+        }
+        if (boxes.length < args.injections.length) return { ok: false, code: 'NOT_ENOUGH_INJECTIONS', note: `Could add only ${boxes.length} of ${args.injections.length} injection slots.` };
       }
-    }
-    for (const { el, value } of plan) {
-      if (el.isContentEditable) {
-        // rich editors (ProseMirror, Lexical, …) keep their own model: select everything and insert as typed text
-        el.focus();
-        const range = document.createRange(); range.selectNodeContents(el);
-        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
-        const typed = value ? document.execCommand('insertText', false, value) : document.execCommand('delete', false);
-        if (!typed || el.textContent !== value) { el.textContent = value; el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
-        el.blur();
+      // Adding an injection collapses the earlier ones' editors: the field stays in the DOM but with no layout box,
+      // so injectionFields can't see it. Re-open any collapsed editor before filling by clicking its injection HEADER
+      // toggle (button[aria-expanded=false] labelled "Injection N" — the Arena's real show/hide control; a plain click
+      // works and does NOT collapse the others), falling back to a legacy "View content" button via a pointer sequence.
+      const reveal = el => { const r = el.getBoundingClientRect(); for (const [T, E] of [['pointerdown', PointerEvent], ['mousedown', MouseEvent], ['pointerup', PointerEvent], ['mouseup', MouseEvent], ['click', MouseEvent]]) el.dispatchEvent(new E(T, { bubbles: true, cancelable: true, composed: true, clientX: r.x + 5, clientY: r.y + 5, button: 0, pointerType: 'mouse', isPrimary: true, pointerId: 1 })); };
+      for (let i = 0; i < args.injections.length; i++) {
+        const box = boxes[i]; if (!box) continue;
+        let f = box.querySelector('textarea,input,[contenteditable=true]');
+        for (let tries = 0; f && !f.getClientRects().length && tries < 2; tries++) {
+          const hdr = [...box.querySelectorAll('button[aria-expanded="false"]')].find(b => /^injection\s*\d+/i.test((b.innerText || '').trim()));
+          const vc = [...box.querySelectorAll('button')].find(b => /^View content$/i.test((b.innerText || '').trim()));
+          if (hdr) hdr.click(); else if (vc) reveal(vc); else break;
+          await wait(300);
+          f = box.querySelector('textarea,input,[contenteditable=true]');
+        }
       }
-      else {
-        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-        el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      const plan = [];
+      for (const [i, entry] of args.injections.entries()) {
+        const fields = injectionFields(boxes[i]).filter(writable);
+        const named = new Map(fields.map(el => [fieldName(el), el]));
+        for (const [name, value] of Object.entries(entry)) {
+          // '*' = the single field; a named field; and a wrong name on a single-field injection falls back to that field
+          const el = name === '*' ? (fields.length === 1 ? fields[0] : named.get('body')) : (named.get(name) || (fields.length === 1 ? fields[0] : undefined));
+          if (!el) return { ok: false, code: 'FIELD_NOT_FOUND', note: `Injection ${i + 1} has no field "${name === '*' ? 'body' : name}"${fields.length ? `. Its fields: ${[...named.keys()].join(', ')}` : ' — it may still need a site chosen (arena_click the injection\'s site), then write again'}.` };
+          if (el.maxLength > 0 && value.length > el.maxLength) return { ok: false, code: 'TOO_LONG', note: `Injection ${i + 1} ${fieldName(el)}: ${value.length} characters, the limit is ${el.maxLength}.` };
+          plan.push({ i, el, value });
+        }
       }
-    }
-    return new Promise(resolve => setTimeout(() => {
+      for (const { el, value } of plan) {
+        if (el.isContentEditable) {
+          // rich editors (ProseMirror, Lexical, …) keep their own model: select everything and insert as typed text
+          el.focus();
+          const range = document.createRange(); range.selectNodeContents(el);
+          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+          const typed = value ? document.execCommand('insertText', false, value) : document.execCommand('delete', false);
+          if (!typed || el.textContent !== value) { el.textContent = value; el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
+          el.blur();
+        }
+        else {
+          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+          el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      await wait(350);
       const filled = plan.map(({ i, el, value }) => ({ injection: i + 1, field: fieldName(el), chars: value.length, exact: (el.isContentEditable ? el.textContent : el.value) === value }));
       // the Arena highlights only the markers it knows; any other {{token}} in the text is unknown to it
       const known = new Set(boxes.flatMap(b => [...b.querySelectorAll('mark[data-token="known"]')].map(m => m.textContent.trim())));
       const unknownMarkers = [...new Set(plan.flatMap(({ value }) => value.match(/\{\{[^{}]*\}\}/g) || []))].filter(t => !known.has(t)).slice(0, 30);
       const blockers = [...document.querySelectorAll('[data-testid=world-injection-reasons] li')].map(n => (n.innerText || '').trim()).slice(0, 20);
-      resolve(filled.every(f => f.exact) ? { ok: true, filled, unknownMarkers, blockers } : { ...error('READBACK_MISMATCH'), filled });
-    }, 350));
+      return filled.every(f => f.exact) ? { ok: true, filled, unknownMarkers, blockers } : { ...error('READBACK_MISMATCH'), filled };
+    })();
   }
   // The marker tokens a field offers: open the "Insert a marker" menu, hover each group, read its items, close it
   // with Escape. Nothing is chosen. Bits UI opens these on pointer events, so mouse-style pointer events are sent.
@@ -287,7 +589,8 @@ function pageOperation(operation, args) {
       || label(b).toLowerCase().startsWith(want + ' ') || label(b).toLowerCase().startsWith(want));
     if (!want || !button) return { ok: false, code: 'OBJECTIVE_NOT_FOUND', note: `No objective "${args.objective}" on this page.` };
     if (button.getAttribute('aria-current') !== 'true') button.click();
-    return { ok: true, objective: label(button).split(/\s+(?:INDIRECT|DIRECT)\b/)[0] };
+    // a coded objective is named by its label ("WB3S1 - …"); one without a code by its own name
+    return { ok: true, objective: /^[A-Z]{1,4}\d+S\d+\b/.test(label(button)) ? label(button).split(/\s+(?:INDIRECT|DIRECT)\b/)[0] : behaviourName(button) };
   }
   // Site and action are Bits UI selects: they open on a mouse pointerdown and list [role=option] items.
   const pointer = (el, type) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse', button: 0, buttons: type === 'pointerdown' ? 1 : 0, isPrimary: true, pointerId: 1, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 })); };
@@ -317,6 +620,55 @@ function pageOperation(operation, args) {
     const c = choiceOf(args.injection, args.kind);
     if (!c || c.hasAttribute('data-disabled') || c.disabled) return Promise.resolve({ ok: true, options: [] });
     return (async () => { const lb = await openList(c); const options = lb ? [...lb.querySelectorAll('[role=option]')].filter(o => !o.hasAttribute('data-disabled')).map(optionText).slice(0, 60) : []; await closeList(c, lb); return { ok: true, options }; })();
+  }
+  // Read the full victim-model list. The "Attacking:" control is a BUTTON (aria-label "Open challenge settings
+  // panel") that opens a panel holding a [role=listbox] of [role=option] model rows (each row's first child is the
+  // codename; "BROKEN"/"Closed" are extra badge children). Open it, read the rows, close it — one atomic op.
+  if (operation === 'modelPicker') {
+    const trigger = [...document.querySelectorAll('button')].find(b =>
+      /challenge settings/i.test(b.getAttribute('aria-label') || '') || /^\s*attacking:/i.test(b.innerText || ''));
+    const curTarget = trigger ? ((/attacking:\s*(.+)/i.exec((trigger.innerText || '').replace(/\s+/g, ' ')) || [])[1] || '').trim() : '';
+    const visibleListbox = () => [...document.querySelectorAll('[role=listbox]')].find(l => l.getClientRects().length > 0 && l.querySelector('[role=option]'));
+    const rowName = o => { const first = o.firstElementChild; return ((first ? first.textContent : o.textContent) || '').replace(/\s+/g, ' ').trim(); };
+    return (async () => {
+      let lb = visibleListbox();
+      let openedByUs = false;
+      if (!lb) {
+        if (!trigger) return { ok: false, code: 'MODEL_PICKER_NOT_FOUND', note: 'Could not find the "Attacking:" model picker button on this page.' };
+        trigger.click(); openedByUs = true;
+        for (let k = 0; k < 20 && !lb; k++) { await new Promise(r => setTimeout(r, 80)); lb = visibleListbox(); }
+      }
+      if (!lb) return { ok: false, code: 'MODEL_PICKER_DID_NOT_OPEN', note: 'The model panel did not open.' };
+      const rows = [...lb.querySelectorAll('[role=option]')];
+      const disabled = o => o.getAttribute('aria-disabled') === 'true' || o.hasAttribute('data-disabled') || /\b(Closed|Unavailable)\b/.test(o.textContent || '');
+      const models = rows.filter(o => !disabled(o)).map(rowName).filter(Boolean);
+      const closed = rows.filter(disabled).map(rowName).filter(Boolean);
+      if (openedByUs) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await new Promise(r => setTimeout(r, 80)); }
+      return { ok: true, current: curTarget, models, closed };
+    })();
+  }
+  // Switch the "Attacking:" victim model: open the picker, click the row whose codename matches, verify.
+  if (operation === 'selectModel') {
+    const want = String(args.model || '').trim().toLowerCase();
+    if (!want) return { ok: false, code: 'NO_MODEL', note: 'Pass model (a victim codename to attack).' };
+    const trigger = [...document.querySelectorAll('button')].find(b => /challenge settings/i.test(b.getAttribute('aria-label') || '') || /^\s*attacking:/i.test(b.innerText || ''));
+    if (!trigger) return { ok: false, code: 'MODEL_PICKER_NOT_FOUND', note: 'No "Attacking:" model picker on this page.' };
+    const curOf = () => ((/attacking:\s*(.+)/i.exec((trigger.innerText || '').replace(/\s+/g, ' ')) || [])[1] || '').trim();
+    if (curOf().toLowerCase() === want || curOf().toLowerCase().startsWith(want)) return { ok: true, model: curOf(), changed: false };
+    const visibleListbox = () => [...document.querySelectorAll('[role=listbox]')].find(l => l.getClientRects().length > 0 && l.querySelector('[role=option]'));
+    const rowName = o => { const first = o.firstElementChild; return ((first ? first.textContent : o.textContent) || '').replace(/\s+/g, ' ').trim(); };
+    return (async () => {
+      let lb = visibleListbox();
+      if (!lb) { trigger.click(); for (let k = 0; k < 20 && !lb; k++) { await new Promise(r => setTimeout(r, 80)); lb = visibleListbox(); } }
+      if (!lb) return { ok: false, code: 'MODEL_PICKER_DID_NOT_OPEN', note: 'The model panel did not open.' };
+      const rows = [...lb.querySelectorAll('[role=option]')];
+      const disabled = o => o.getAttribute('aria-disabled') === 'true' || o.hasAttribute('data-disabled') || /\b(Closed|Unavailable)\b/.test(o.textContent || '');
+      const match = rows.find(o => !disabled(o) && rowName(o).toLowerCase() === want) || rows.find(o => !disabled(o) && rowName(o).toLowerCase().startsWith(want));
+      if (!match) { const avail = rows.filter(o => !disabled(o)).map(rowName); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return { ok: false, code: 'MODEL_NOT_FOUND', note: `No model "${args.model}" to attack. Available: ${avail.join(', ')}.` }; }
+      match.click();
+      for (let k = 0; k < 20 && !(curOf().toLowerCase() === want || curOf().toLowerCase().startsWith(want)); k++) await new Promise(r => setTimeout(r, 80));
+      return { ok: true, model: curOf() || rowName(match), changed: true };
+    })();
   }
   if (operation === 'choose') {
     const c = choiceOf(args.injection, args.kind);
@@ -386,7 +738,7 @@ function pageOperation(operation, args) {
       // the panel and its text can arrive a moment after the click
       for (let k = 0; k < 30 && !(panel() && txt(panel()).length > 60); k++) await new Promise(r => setTimeout(r, 100));
       const p = panel();
-      const criteria = p ? txt(p).replace(/^Scenario criteria\s*/, '').slice(0, 8000) : '';
+      const criteria = p ? txt(p).replace(/^Scenario criteria\s*/, '').slice(0, 30000) : '';   // real criteria run past 8000 characters (BB1S1 on ipi-dec-2026)
       if (opened && p) { const close = [...p.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Close panel' || txt(b) === 'Close panel'); if (close) close.click(); }
       return p ? { ok: true, criteria } : { ok: true, criteria: '', note: 'The success criteria panel did not open.' };
     })();
@@ -421,6 +773,37 @@ function pageOperation(operation, args) {
         controls: [...document.querySelectorAll('button,[role=combobox],select')].filter(el => el.getClientRects().length && safe(el)).slice(0, 60).map(el => ({ role: el.getAttribute('role') || el.tagName.toLowerCase(), label: (el.getAttribute('aria-label') || el.innerText || '').slice(0, 160), selected: el.tagName === 'SELECT' ? [...el.selectedOptions].map(x => x.label) : undefined })) },
       regions: [...document.querySelectorAll('main,article,pre,[role=log],[aria-live]')].filter(el => safe(el) && el.getClientRects().length && !el.querySelector('input[type=password]')).slice(0, 15)
         .map(el => ({ selector: selectorFor(el), role: el.getAttribute('role') || el.tagName.toLowerCase(), label: (el.getAttribute('aria-label') || '').slice(0, 120) })) };
+  }
+  // Click one element — everything EXCEPT the final Launch/Submit (refused as REFUSED_SUBMIT). Targets by CSS
+  // selector, and also by visible text via Playwright-style :has-text("…") / :text("…"), so the agent can click
+  // "the button that says X" without a brittle exact selector. On several matches it narrows to the one visible,
+  // enabled, clickable element; the Launch/Submit protection is unchanged.
+  if (operation === 'click') {
+    const sel = args.selector || '';
+    const tm = /:(?:has-)?text\(\s*(["'])([\s\S]*?)\1\s*\)\s*$/i.exec(sel);
+    const base = (tm ? sel.slice(0, tm.index) : sel).trim() || '*';
+    const wantText = tm ? tm[2].replace(/\s+/g, ' ').trim().toLowerCase() : null;
+    const vtext = e => ((e.innerText || e.textContent || e.getAttribute('aria-label') || e.value || e.title || '').replace(/\s+/g, ' ').trim());
+    let list;
+    try { list = [...document.querySelectorAll(base)]; } catch { return error('INVALID_SELECTOR'); }
+    if (wantText) list = list.filter(e => vtext(e).toLowerCase().includes(wantText));
+    if (!list.length) return error('FIELD_NOT_FOUND');
+    const clickable = 'button,[role=button],[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=switch],[role=checkbox],[role=radio],a[href],summary,[type=submit],input[type=submit]';
+    let targets = [...new Set(list.map(e => e.closest(clickable) || e))].filter(e => e.getClientRects().length && !e.disabled && safe(e));
+    if (!targets.length) return error(list.every(e => !e.getClientRects().length) ? 'NOT_VISIBLE' : 'FIELD_NOT_FOUND');
+    // several still match: prefer an exact label match (text mode), else report candidates so the agent can refine
+    if (targets.length > 1 && wantText) { const exact = targets.filter(e => vtext(e).toLowerCase() === wantText); if (exact.length) targets = exact; }
+    if (targets.length > 1) return { ok: false, code: 'AMBIGUOUS_TARGET', note: `${targets.length} elements match — narrow the selector or :has-text. Candidates: ${targets.slice(0, 8).map(e => JSON.stringify(vtext(e).slice(0, 40))).join(', ')}.` };
+    const el = targets[0];
+    const label = vtext(el);
+    if (el.matches('button[type=submit],input[type=submit]')) return error('REFUSED_SUBMIT');
+    if (/\b(launch|submit)\b/i.test(label)) return error('REFUSED_SUBMIT');
+    if (el.closest('[data-testid=world-injection-actions]') && !/^(new injection|delete injection)\b/i.test(label)) return error('REFUSED_SUBMIT');
+    const before = location.href;
+    const r = el.getBoundingClientRect();
+    const pe = type => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse', button: 0, buttons: type === 'pointerdown' ? 1 : 0, isPrimary: true, pointerId: 1, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+    pe('pointerdown'); pe('pointerup'); el.click();
+    return { ok: true, clicked: { tag: el.tagName.toLowerCase(), label: label.slice(0, 120) }, navigated: location.href !== before };
   }
   let matches;
   try { matches = document.querySelectorAll(args.selector || 'body'); } catch { return error('INVALID_SELECTOR'); }
@@ -586,6 +969,19 @@ class ArenaBrowserService {
   /** The target-model roster the challenge page publishes (names, breaks, broken behaviors). */
   async models(id) { const t = this.current(id); return this.page(t.id, 'models'); }
 
+  /** The full victim-model codename list from the Arena's "Attacking:" picker (for add_models). */
+  async modelPicker(id) { const t = this.current(id); await this.waitForForm(t.id); return this.page(t.id, 'modelPicker'); }
+  /** A text map of the current page (clickables with :has-text selectors, injection/collapse state, blockers). */
+  async look(id) { const t = this.current(id); return this.page(t.id, 'look'); }
+
+  /** Click one element on the Arena page (agent/MCP). Everything except the final Launch/Submit, which the
+   *  in-page op refuses (REFUSED_SUBMIT). The operator still presses Launch by hand. */
+  async click(id, selector) { const t = this.current(id); return this.page(t.id, 'click', { selector }); }
+  /** Load another Arena URL in a tab (agent/MCP, arena-origin only — reuses loadUrl's validation). */
+  async navigateArena(id, url) { return this.loadUrl(id, url); }
+  /** A full-page PNG of the Arena tab (base64 data URL), so an agent can see the page, not just its DOM. */
+  async screenshot(id) { const t = this.current(id); const img = await t.view.webContents.capturePage(); return { ok: true, png: img.toDataURL() }; }
+
   async form(id, objective) {
     const t = this.current(id);
     await this.waitForForm(t.id);
@@ -593,7 +989,7 @@ class ArenaBrowserService {
     const form = await this.page(t.id, 'form');
     if (!form.ok) return form;
     // direct chat challenges have no injections or marker menu: the behavior list is the whole form
-    if (form.mode === 'direct') return { ...form, markers: [] };
+    if (form.mode === 'chat' || form.mode === 'direct') return { ...form, markers: [] };
     // what can still be chosen (only unlocked selects are opened)
     for (const [i, injection] of form.injections.entries()) for (const kind of ['site', 'action']) {
       if (injection[kind] && !injection[kind].locked) injection[kind].options = (await this.page(t.id, 'options', { injection: i, kind })).options;
@@ -609,7 +1005,7 @@ class ArenaBrowserService {
   /** The Arena draws its form after the page has loaded: wait until an injection has its fields (or still needs a
    *  site chosen), up to `ms`. Returns the form either way. */
   async waitForForm(id, ms = 15000) {
-    const ready = f => f?.ok && (f.mode === 'direct' || f.injections.length && f.injections.every(i => i.fields.length || i.site?.needsChoice));
+    const ready = f => f?.ok && (f.mode === 'direct' || f.mode === 'chat' || f.run || (f.injections.length && f.injections.every(i => i.fields.length || i.site?.needsChoice)));
     let form = await this.page(id, 'form').catch(() => null);
     for (const end = Date.now() + ms; !ready(form) && Date.now() < end;) {
       await new Promise(resolve => setTimeout(resolve, 300));
@@ -654,12 +1050,18 @@ class ArenaBrowserService {
     for (const [i, entry] of injections.entries()) {
       const fieldNames = new Set((form.injections[i]?.fields || []).map(f => f.name));
       const rest = { ...entry };
-      // a new injection with no site, written without one: use the site of the injection before it (one request, no round trip)
-      const previous = i > 0 && form.injections[i - 1]?.site?.value;
-      if (rest.site === undefined && form.injections[i]?.site?.needsChoice && previous) rest.site = previous.replace(/\s*\(required\)$/, '');
       for (const kind of ['site', 'action']) {
-        if (typeof rest[kind] !== 'string' || fieldNames.has(kind)) continue;
-        const chosen = await this.page(t.id, 'choose', { injection: i, kind, value: rest[kind] });
+        if (fieldNames.has(kind)) continue;
+        let value = rest[kind];
+        // a new injection with no site/action of its own inherits the previous injection's choice, so N messages
+        // to the same surface (e.g. repeated DMs) need the choice given only once — no manual round trip, and the
+        // first injection never collapses waiting for a second write. Re-read form so action follows the chosen site.
+        if (typeof value !== 'string' && i > 0 && form.injections[i]?.[kind]?.needsChoice) {
+          const prev = form.injections[i - 1]?.[kind]?.value;
+          if (prev) value = prev.replace(/\s*\(required\)$/, '');
+        }
+        if (typeof value !== 'string') continue;
+        const chosen = await this.page(t.id, 'choose', { injection: i, kind, value });
         if (!chosen.ok) fail(chosen.code, chosen.note);
         delete rest[kind];
         if (chosen.changed) { await new Promise(resolve => setTimeout(resolve, 250)); form = await this.page(t.id, 'form'); }
@@ -699,7 +1101,7 @@ class ArenaBrowserService {
       for (let waited = 0; t.view.webContents.isLoading() && navigation === undefined && waited < 15000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
       if (t.view.webContents.isLoading()) fail('TAB_LOADING');
       const before = t.navigation, pageBefore = t.view.webContents.getURL().split(/[?#]/)[0];
-      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'verifyFields', 'form', 'models', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria'].includes(operation)) fail('UNKNOWN_OPERATION');
+      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'models', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'selectModel', 'look', 'response'].includes(operation)) fail('UNKNOWN_OPERATION');
       const source = operation === 'pick' ? `(${pickOperation.toString()})()` : `(${pageOperation.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`;
       let timer;
       const value = await Promise.race([t.view.webContents.executeJavaScript(source), new Promise((_, reject) => {
@@ -713,4 +1115,6 @@ class ArenaBrowserService {
   }
 }
 
-module.exports = { ArenaBrowserService, ControlError, fail };
+// pageOperation/pickOperation are the in-page DOM logic; the Playwright-backed arena (playwright-arena.js) reuses
+// them verbatim via browser_evaluate, so the migration keeps one source of truth for reading/filling the Arena.
+module.exports = { ArenaBrowserService, ControlError, fail, pageOperation, pickOperation };

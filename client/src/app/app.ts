@@ -8,10 +8,11 @@ import { OrganizerChatStore } from './organizer-chat.store';
 import { ContextStore } from './context.store';
 import { ArenaService } from './arena.service';
 import { OnboardingStore, WelcomeComponent } from './welcome.component';
+import { ConfirmHostComponent } from './ui/dialog.component';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, WelcomeComponent],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, WelcomeComponent, ConfirmHostComponent],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -28,10 +29,17 @@ export class App implements AfterViewInit {
   readonly needsKey = signal(false);
   /** Release state from the desktop updater (GitHub releases), pushed on every change. */
   readonly update = signal<DesktopUpdate | null>(null);
+  /** The update pop-up: shown when a new version is found, while it downloads and when it is ready. "Later" / "Hide"
+   *  puts it away for that step only (it comes back when the download is done, and at the next start). */
+  private readonly updateHidden = signal('');
+  readonly updatePop = computed(() => { const u = this.update(); return u && ['available', 'downloading', 'ready'].includes(u.state) && this.updateHidden() !== u.state ? u : null; });
+  hideUpdate() { const u = this.update(); if (u) this.updateHidden.set(u.state); }
+  async restartForUpdate() { await window.mrgoose?.app?.installUpdate(true); }
   async updateAction() {
     const app = window.mrgoose?.app; const u = this.update(); if (!app || !u) return;
+    this.updateHidden.set('');   // the top-bar button brings the pop-up back
     if (u.state === 'available') this.update.set(await app.downloadUpdate());
-    else if (u.state === 'ready') await app.installUpdate();
+    // when it is ready the button only brings the pop-up back: the restart is asked there, once
   }
   readonly usage = signal<UsageInfo | null>(null);
   /** Position of the sliding highlight under Chat / Analyze (hidden on Settings). */
@@ -48,10 +56,10 @@ export class App implements AfterViewInit {
   private readonly url = signal(this.router.url);
 
   /** Everything except Chat and Settings lives under Analyze. */
+  readonly libOpen = signal(false);
   readonly analyzeNav = [
     { path: 'analyze', label: 'Overview' },
-    { path: 'workbench', label: 'Workbench' },
-    { path: 'investigations', label: 'Investigations' },
+    { path: 'cockpit', label: 'Cockpit' },
     { path: 'release-review', label: 'Release review' },
   ];
   readonly libraryNav = [
@@ -62,7 +70,7 @@ export class App implements AfterViewInit {
   ];
   readonly inAnalyze = computed(() => {
     const first = this.url().split(/[?#]/)[0].split('/').filter(Boolean)[0] ?? '';
-    return [...this.analyzeNav, ...this.libraryNav].some(n => n.path === first);
+    return [...this.analyzeNav, ...this.libraryNav].some(n => n.path === first) || first === 'workbench' || first === 'investigations';
   });
   readonly inChat = computed(() => this.url().startsWith('/organizer'));
   readonly connected = computed(() => this.backend.health() === 'ok' && this.backend.hub() === 'connected');

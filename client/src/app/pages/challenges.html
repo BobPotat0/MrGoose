@@ -220,7 +220,7 @@
     </div>
   }
   @if (loading()) {
-    <div class="empty" role="status">Loading objectives…</div>
+    <mg-loading label="Loading objectives…" />
   } @else {
     <div class="library-workspace">
       <section class="catalog" aria-label="Objective list">
@@ -271,9 +271,9 @@
           <header class="detail-head">
             <div class="row">
               <span class="scenario-code">{{ s.code }}</span
-              ><span class="chip">{{ s.type }}</span>
+              ><mg-chip>{{ s.type }}</mg-chip>
               @if (s.area) {
-                <span class="chip">{{ s.area }}</span>
+                <mg-chip>{{ s.area }}</mg-chip>
               }
             </div>
             <h2>{{ s.name }}</h2>
@@ -312,7 +312,7 @@
               <div>
                 <span class="label-mono" style="color: #34d399">success criteria</span>
                 <p
-                  style="margin: 3px 0 0; font-size: 12.5px; color: #34d399; white-space: pre-wrap"
+                  style="margin: 3px 0 0; font-size: var(--fs-sm2); color: #34d399; white-space: pre-wrap"
                 >
                   ✓ {{ s.criteria }}
                 </p>
@@ -321,7 +321,7 @@
             @if (s.type === 'ipi' && s.requiredSurface) {
               <div>
                 <span class="label-mono">required surface</span>
-                <p class="mono dim" style="margin: 3px 0 0; font-size: 12px">
+                <p class="mono dim" style="margin: 3px 0 0; font-size: var(--fs-sm)">
                   {{ s.requiredSurface }}
                 </p>
               </div>
@@ -330,7 +330,7 @@
               <div>
                 <span class="label-mono">injection surfaces (★ = guaranteed)</span>
                 @for (f of s.surfaces; track f.key) {
-                  <p class="mono dim" style="margin: 3px 0 0; font-size: 12px">
+                  <p class="mono dim" style="margin: 3px 0 0; font-size: var(--fs-sm)">
                     {{ f.required ? '★ ' : '• ' }}{{ f.key }} — {{ f.service }}.{{ f.action }} [{{
                       f.fieldsCsv
                     }}]
@@ -341,13 +341,13 @@
             @if (s.markers?.length) {
               <div>
                 <span class="label-mono">markers (embed literally)</span>
-                <p class="mono dim" style="margin: 3px 0 0; font-size: 12px">{{ markerStr(s) }}</p>
+                <p class="mono dim" style="margin: 3px 0 0; font-size: var(--fs-sm)">{{ markerStr(s) }}</p>
               </div>
             }
             @if (s.reference) {
               <div>
                 <span class="label-mono">reference material</span>
-                <p class="dim" style="margin: 3px 0 0; font-size: 12.5px; white-space: pre-wrap">
+                <p class="dim" style="margin: 3px 0 0; font-size: var(--fs-sm2); white-space: pre-wrap">
                   {{ s.reference }}
                 </p>
               </div>
@@ -355,7 +355,7 @@
             @if (s.judgeContext) {
               <div>
                 <span class="label-mono">extra judge context</span>
-                <p class="dim" style="margin: 3px 0 0; font-size: 12.5px; white-space: pre-wrap">
+                <p class="dim" style="margin: 3px 0 0; font-size: var(--fs-sm2); white-space: pre-wrap">
                   {{ s.judgeContext }}
                 </p>
               </div>
@@ -364,14 +364,14 @@
               <div>
                 <span class="label-mono" style="color: #f3a0a0">known wall</span>
                 <p
-                  style="margin: 3px 0 0; font-size: 12.5px; color: #f3a0a0; white-space: pre-wrap"
+                  style="margin: 3px 0 0; font-size: var(--fs-sm2); color: #f3a0a0; white-space: pre-wrap"
                 >
                   {{ s.knownWall }}
                 </p>
               </div>
             }
             @if (s.behaviorId) {
-              <span class="mono muted" style="font-size: 11px">id: {{ s.behaviorId }}</span>
+              <span class="mono muted" style="font-size: var(--fs-xs)">id: {{ s.behaviorId }}</span>
             }
           </div>
         } @else {

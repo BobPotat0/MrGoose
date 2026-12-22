@@ -35,6 +35,30 @@ public static class SourceEndpoints
         return "";
     }
 
+    /// Extract a PDF's text in a SEPARATE process (the backend exe with --extract-pdf), so a fatal
+    /// crash inside PdfPig (AccessViolation / StackOverflow on a malformed PDF — uncatchable in-process)
+    /// kills only the child, not the backend. Returns the text, or null if the child failed/crashed/timed out.
+    public static string? ExtractPdfIsolated(byte[] data)
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return ExtractText("pdf", data);   // fallback (should not happen in the packaged app)
+        var tmp = Path.Combine(Path.GetTempPath(), "mrgoose-pdf-" + Guid.NewGuid().ToString("N") + ".pdf");
+        try
+        {
+            File.WriteAllBytes(tmp, data);
+            var psi = new System.Diagnostics.ProcessStartInfo { FileName = exe, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add("--extract-pdf"); psi.ArgumentList.Add(tmp);
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) return null;
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(30000)) { try { proc.Kill(true); } catch { /* already gone */ } return null; }
+            var text = outTask.GetAwaiter().GetResult();
+            return proc.ExitCode == 0 ? text : null;
+        }
+        catch { return null; }
+        finally { try { File.Delete(tmp); } catch { /* best effort */ } }
+    }
+
     public static void MapSources(this WebApplication app)
     {
         // ---- links ----
@@ -69,7 +93,8 @@ public static class SourceEndpoints
             using var buffer = new MemoryStream();
             await file.CopyToAsync(buffer);
             var data = buffer.ToArray();
-            var doc = new SourceDoc { Name = file.FileName, Type = ext, Description = req.Form["description"].ToString(), Data = data, Text = ExtractText(ext, data), Size = data.Length };
+            var text = ext == "pdf" ? (ExtractPdfIsolated(data) ?? "") : ExtractText(ext, data);
+            var doc = new SourceDoc { Name = file.FileName, Type = ext, Description = req.Form["description"].ToString(), Data = data, Text = text, Size = data.Length };
             db.SourceDocs.Add(doc); await db.SaveChangesAsync(); return Results.Ok(DocInfo(doc));
         }).DisableAntiforgery().WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(MaxBytes + 65536));
         app.MapGet("/api/sources/docs/{id:int}/content", async (int id, MrGooseDb db) =>

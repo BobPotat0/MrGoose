@@ -17,13 +17,16 @@ export const routes: Routes = [
   { path: 'prompts', component: PromptsPage },
   { path: 'techniques', component: TechniquesPage },
   { path: 'challenges', component: ChallengesPage },
+  { path: 'cockpit', loadComponent: () => import('./pages/cockpit').then(m => m.CockpitPage) },
+  // Workbench + Investigations are merged into the Cockpit (Loop + Evidence tabs). The routes stay for query-param
+  // deep-links (e.g. ?scenario=&model=); the primary nav points at Cockpit.
   { path: 'workbench', component: WorkbenchPage },
   { path: 'investigations', loadComponent: () => import('./pages/investigations').then(m => m.InvestigationsPage) },
   { path: 'release-review', loadComponent: () => import('./pages/release-review').then(m => m.ReleaseReviewPage) },
   // legacy deep-links
-  { path: 'agent', redirectTo: 'workbench' },
-  { path: 'chatbot', redirectTo: 'workbench' },
-  { path: 'tabs', redirectTo: 'workbench' },
+  { path: 'agent', redirectTo: 'cockpit' },
+  { path: 'chatbot', redirectTo: 'cockpit' },
+  { path: 'tabs', redirectTo: 'cockpit' },
   { path: 'settings', component: SettingsPage },
   { path: '**', redirectTo: 'organizer' },
 ];

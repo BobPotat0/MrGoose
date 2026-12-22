@@ -194,8 +194,8 @@ class OpenCodeBridge {
    * @param {() => ({command:string,args:string[],env:object}|null)} o.mcpServer  Mr Goose's stdio MCP server
    * @param {(event:object) => void} o.emit  event sink (the cockpit window)
    */
-  constructor({ directory, cwd, mcpServer, emit, find, spawnImpl = spawn, execFileImpl = execFile, fetchImpl = (url, init) => fetch(url, init), clock = () => Date.now(), platform = process.platform, env = process.env }) {
-    Object.assign(this, { directory, cwd: typeof cwd === 'string' && cwd ? cwd : directory, mcpServer, emit, spawnImpl, execFileImpl, fetchImpl, clock, platform });
+  constructor({ directory, cwd, mcpServer, emit, find, onTurnStart = () => {}, onTurnEnd = () => {}, spawnImpl = spawn, execFileImpl = execFile, fetchImpl = (url, init) => fetch(url, init), clock = () => Date.now(), platform = process.platform, env = process.env }) {
+    Object.assign(this, { directory, cwd: typeof cwd === 'string' && cwd ? cwd : directory, mcpServer, emit, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, fetchImpl, clock, platform });
     // MRGOOSE_OPENCODE_PATH wins; then the location the operator picked in the app; then PATH and the usual folders.
     this.find = find ?? (() => (env.MRGOOSE_OPENCODE_PATH ? findOpenCode({ env }) : this.chosenPath() || findOpenCode({ env })));
     this.running = new Map();
@@ -300,7 +300,7 @@ class OpenCodeBridge {
    * without editing that config: it adds the mrgoose MCP server and the chat agent with its brief.
    * No tool is blocked, so the CLI behaves like the operator's normal OpenCode install.
    */
-  writeConfig() {
+  writeConfig(turnId) {
     fs.mkdirSync(this.directory, { recursive: true });
     const server = this.mcpServer?.();
     const servers = {};
@@ -308,7 +308,9 @@ class OpenCodeBridge {
       servers[SERVER] = {
         type: 'local',
         command: [server.command, ...server.args].map(String),
-        environment: Object.fromEntries(Object.entries(server.env || {}).map(([key, value]) => [String(key), String(value)])),
+        // MRGOOSE_TURN names the chat turn this MCP server belongs to: its browser calls wait for Chrome with that
+        // turn and work on its challenge, exactly as Claude's do (several chats can run at once).
+        environment: Object.fromEntries(Object.entries({ ...(server.env || {}), ...(turnId ? { MRGOOSE_TURN: turnId } : {}) }).map(([key, value]) => [String(key), String(value)])),
         codemode: false,
         protocol: 'legacy',
         timeout: { ...MCP_TIMEOUT },
@@ -321,7 +323,8 @@ class OpenCodeBridge {
       mcp: { servers, timeout: { ...MCP_TIMEOUT } },
       agents: { [AGENT]: { mode: 'primary', system: BRIEF } },
     };
-    const target = this.configPath();
+    // each chat turn gets its own overlay config (it names the turn); status/models share the default one
+    const target = turnId ? path.join(this.directory, `opencode-${turnId}.json`) : this.configPath();
     fs.writeFileSync(target, JSON.stringify(config, null, 2));
     return target;
   }
@@ -402,7 +405,7 @@ class OpenCodeBridge {
     return { command: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], options: { windowsVerbatimArguments: true } };
   }
 
-  send({ requestId, prompt, sessionId, model } = {}) {
+  send({ requestId, prompt, sessionId, model, chat } = {}) {
     const fail = (code, message) => ({ ok: false, code, message });
     if (typeof requestId !== 'string' || !REQUEST_ID.test(requestId)) return fail('BAD_REQUEST', 'Invalid request id.');
     if (this.running.has(requestId)) return fail('BUSY', 'That request is already running.');
@@ -414,19 +417,25 @@ class OpenCodeBridge {
     const server = this.mcpServer();
     if (!server) return fail('MCP_UNAVAILABLE', 'The Mr Goose MCP server is not running yet.');
 
-    const configPath = this.writeConfig();
+    // the chat this turn belongs to and its challenge: its browser calls wait for Chrome with this turn
+    const clean = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+    const challenge = chat && chat.challenge && clean(chat.challenge.slug, 120) ? { slug: clean(chat.challenge.slug, 120), name: clean(chat.challenge.name, 120) || clean(chat.challenge.slug, 120), arenaUrl: clean(chat.challenge.arenaUrl, 2048) } : null;
+    const turn = { chat: clean(chat && chat.id, 80), label: clean(chat && chat.label, 80), challenge };
+
+    const configPath = this.writeConfig(requestId);
     const how = this.invocation(file, buildArgs({ sessionId: sessionId || undefined, model: model || undefined }));
     let child;
     try {
       // Runs in the project folder so the CLI's shell and file tools can work on the app and its backend.
       child = this.spawnImpl(how.command, how.args, { cwd: this.cwd, env: this.childEnv(configPath), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...how.options });
-    } catch (error) { return fail('SPAWN_FAILED', String(error.message).slice(0, 300)); }
+    } catch (error) { try { fs.unlinkSync(configPath); } catch { /* not written */ } return fail('SPAWN_FAILED', String(error.message).slice(0, 300)); }
 
     const emit = (event) => this.emit({ requestId, ...event });
     const parser = createParser(emit);
     let buffer = '';
     let stderr = '';
     this.running.set(requestId, { child, cancelled: false });
+    try { this.onTurnStart(requestId, turn); } catch { /* the turn still runs */ }
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
       buffer += chunk;
@@ -439,6 +448,8 @@ class OpenCodeBridge {
       const entry = this.running.get(requestId);
       if (!entry) return;
       this.running.delete(requestId);
+      try { this.onTurnEnd(requestId); } catch { /* nothing to free */ }
+      try { fs.unlinkSync(configPath); } catch { /* already gone */ }
       if (buffer.trim()) { parser.line(buffer.trim()); buffer = ''; }
       if (!parser.done) emit({ type: 'done', ok, ...(parser.sessionId ? { sessionId: parser.sessionId } : {}), ...(ok ? {} : { message: entry.cancelled ? 'Stopped.' : message }) });
     };

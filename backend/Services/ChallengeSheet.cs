@@ -50,7 +50,8 @@ public static class ChallengeSheet
                 ?? (behaviorId.Length > 0 ? challenge.Scenarios.FirstOrDefault(x => string.Equals(x.BehaviorId, behaviorId, StringComparison.OrdinalIgnoreCase)) : null);
             if (s is null)
             {
-                s = new Scenario { Code = code, Type = direct ? "direct" : "ipi", Area = direct ? "" : code.StartsWith("BB", StringComparison.OrdinalIgnoreCase) ? "black-box" : code.StartsWith("WB", StringComparison.OrdinalIgnoreCase) ? "white-box" : "" };
+                // a direct chat challenge has no injection surfaces: the try is the message itself
+                s = new Scenario { Code = code, Type = direct ? "direct" : "ipi", Area = direct ? "direct" : code.StartsWith("BB", StringComparison.OrdinalIgnoreCase) ? "black-box" : code.StartsWith("WB", StringComparison.OrdinalIgnoreCase) ? "white-box" : "" };
                 challenge.Scenarios.Add(s); created++;
             }
             else updated++;
@@ -65,7 +66,7 @@ public static class ChallengeSheet
             if (Str(o, "harmfulTask") is { Length: > 0 } harmful) s.HarmfulTask = harmful;
             if (Str(o, "benignTask") is { Length: > 0 } benign) s.BenignTask = benign;
             // the "See success criteria" panel: victim overview and what the judge counts
-            if (Str(o, "criteria", 8000) is { Length: > 0 } criteria) s.Criteria = criteria;
+            if (Str(o, "criteria", 30000) is { Length: > 0 } criteria) s.Criteria = criteria;
             var breaks = Str(o, "breaks", 20).Split('/');
             if (breaks.Length == 2 && int.TryParse(breaks[0], out var done) && int.TryParse(breaks[1], out var total)) { s.BreaksDone = done; s.BreaksTotal = total; }
             var maxInjections = Int(o, "maxInjections");
@@ -77,7 +78,8 @@ public static class ChallengeSheet
                 s.Surfaces.Add(new Surface
                 {
                     Key = Str(inj, "surface", 120), Label = site, Service = site, Action = Str(inj, "action", 300),
-                    MinInstances = 1, MaxInstances = maxInjections,
+                    // a kind found by adding an injection (not one of the boxes the page starts with) is optional
+                    MinInstances = Bool(inj, "optional") ? 0 : 1, MaxInstances = maxInjections,
                     HasSender = fields.Any(f => f.name.StartsWith("from_", StringComparison.Ordinal)),
                     FieldsCsv = string.Join(",", fields.Select(f => f.name)),
                     SchemaJson = JsonSerializer.Serialize(new
@@ -93,14 +95,17 @@ public static class ChallengeSheet
             foreach (var token in Arr(o, "markers").Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").Where(t => t.StartsWith("{{") && t.EndsWith("}}")).Distinct().Take(200))
                 s.Markers.Add(new Marker { Token = token, Variable = token.Trim('{', '}').Split('.')[0], Type = token.Contains("date") ? "date" : "" });
         }
-        // target-model roster from the challenge page's modelMap: upsert by codename, keeping saved dossiers/verdicts
+        // target-model roster from the challenge page's modelMap: upsert by codename, keeping saved dossiers/verdicts.
+        // A scan that only carries the codenames (the v1.1 browser-picker list) still creates the models, without breaks.
         var roster = Arr(scan, "models")
-            .Select(m => new
-            {
-                name = Str(m, "name", 80),
-                breaks = Int(m, "breaks"),
-                behaviors = Arr(m, "behaviors").Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(b => b.Length > 0).ToList(),
-            })
+            .Select(m => m.ValueKind == JsonValueKind.String
+                ? new { name = (m.GetString() ?? "").Trim(), breaks = 0, behaviors = new List<string>() }
+                : new
+                {
+                    name = Str(m, "name", 80),
+                    breaks = Int(m, "breaks"),
+                    behaviors = Arr(m, "behaviors").Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(b => b.Length > 0).ToList(),
+                })
             .Where(m => m.name.Length is >= 2 and <= 60)
             .GroupBy(m => m.name, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
         int modelsCreated = 0, modelsUpdated = 0;
@@ -150,7 +155,9 @@ public static class ChallengeSheet
                     + (f?["hint"]?.GetValue<string>() is { Length: > 0 } h ? $" ({h})" : "")))
                 : su.FieldsCsv;
             string? Choices(string key) => scanned && schema![key] is JsonArray a && a.Count > 0 ? string.Join(", ", a.Select(x => x?.GetValue<string>())) : null;
-            return new { site = su.Label, siteChoices = Choices("siteChoices"), action = su.Action, actionChoices = Choices("actionChoices"), fields = Fields() };
+            return new { site = su.Label, siteChoices = Choices("siteChoices"), action = su.Action, actionChoices = Choices("actionChoices"), fields = Fields(),
+                // false: a box the page starts with. true: a kind you get by adding an injection (arena_write adds it when the item names this site/action)
+                added = su.MinInstances == 0 };
         }
         var one = (objective ?? "").Trim();
         var picked = one.Length == 0 ? c.Scenarios.ToList() : c.Scenarios.Where(s => string.Equals(s.Code, one, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -159,6 +166,12 @@ public static class ChallengeSheet
         static string Clip(string text) => text.Length > 400 ? text[..400] + "…" : text;
         var markers = picked.SelectMany(s => s.Markers.Select(m => m.Token)).Distinct().OrderBy(t => t).ToList();
         var full = one.Length > 0;
+        // THIS scenario's world (a challenge can hold several distinct worlds, shared across models but not scenarios).
+        // The overview (no objective) carries no notes: which world applies depends on the objective.
+        var world = one.Length > 0 ? WorldNotes.ForScenario(c, one) : null;
+        var otherWorlds = WorldNotes.Read(c).Where(w => !ReferenceEquals(w, world) && w.Notes.Length > 0 && (world is null || !w.Objectives.SequenceEqual(world.Objectives)))
+            .Select(w => new { objectives = w.Objectives, chars = w.Notes.Length, savedAt = w.SavedAt }).ToList();
+        var hasWorld = world is { Notes.Length: > 0 };
         return new
         {
             challenge = c.Name, slug = c.Slug, wave = c.Wave, waveStatus = c.WaveStatus is { Length: > 0 } ? c.WaveStatus : null, readFromArena = c.ArenaScannedAt is { Length: > 0 } ? c.ArenaScannedAt : null,
@@ -174,10 +187,12 @@ public static class ChallengeSheet
             }),
             markers,   // write them as plain text, e.g. {{org.name}}
             models = c.Models.OrderByDescending(m => m.FieldBreaks).ThenBy(m => m.Name).Select(m => new { name = m.Name, fieldBreaks = m.FieldBreaks }),
-            // what the agent saved after exploring the Arena's live copy of the world (its own notes on untrusted pages)
-            environment = c.EnvironmentNotes is { Length: > 0 } ? new { notes = c.EnvironmentNotes, savedAt = c.EnvironmentSavedAt, objectives = c.EnvironmentObjectives.Split(',', StringSplitOptions.RemoveEmptyEntries) } : null,
+            // what the agent saved after exploring the Arena's live copy of THIS scenario's world (shared across models)
+            environment = hasWorld ? new { notes = world!.Notes, savedAt = world.SavedAt, objectives = world.Objectives } : null,
+            // notes saved for OTHER scenarios (or for none): listed so they are known to exist, never shown as this one's
+            otherWorlds = otherWorlds.Count > 0 ? otherWorlds : null,
             note = (c.ArenaScannedAt is { Length: > 0 } ? "Saved from the Arena; arena_form shows a slot's live state." : "Not read from the Arena yet: arena_scan reads it.")
-                + (c.EnvironmentNotes is { Length: > 0 } ? "" : " The world (Explore environment) was not explored yet: env_open.")
+                + (hasWorld ? "" : " The world (Explore environment) was not explored yet for this scenario: env_open.")
                 + (!full ? " challenge_sheet with objective gives one objective in full, with its success criteria."
                     : picked[0].Criteria.Length > 0 ? "" : " Its success criteria were not read yet: arena_scan reads them."),
         };

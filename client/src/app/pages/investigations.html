@@ -189,6 +189,7 @@
                 }
                 <button class="btn" [disabled]="!!busy()" (click)="followUp()">Draft follow-up</button>
                 <button class="btn" [disabled]="!!busy()" (click)="exportEvidence()">Download evidence JSON</button>
+                <button class="btn" [disabled]="!!busy()" (click)="toReconNote()" title="Save this observation into the scenario's shared recon (feeds the attacker's craft)">→ Recon</button>
               </div>
             </div>
           }

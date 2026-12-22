@@ -4,12 +4,13 @@ import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { PromptDto, FolderDto, EncodingTransform } from '../models';
 import { SelectComponent } from '../select.component';
+import { ChipComponent } from '../ui/chip.component';
 
 type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number; verdict?: string; pinned?: boolean };
 
 @Component({
   selector: 'mg-prompts',
-  imports: [FormsModule, SelectComponent],
+  imports: [FormsModule, SelectComponent, ChipComponent],
   template: `
     <section class="page fillpage" style="max-width:none">
       <header class="page-head">
@@ -28,7 +29,7 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
         </div>
         <!-- clipboard / item action bar -->
         <div class="row" style="margin-top:8px;gap:6px">
-          <span class="muted" style="font-size:11px">selected: {{ selLabel() }}</span>
+          <span class="muted" style="font-size:var(--fs-xs)">selected: {{ selLabel() }}</span>
           <span class="grow"></span>
           <button class="btn" (click)="copy()" [disabled]="!selected()">⧉ copy</button>
           <button class="btn" (click)="cut()" [disabled]="!selected()">✂ cut</button>
@@ -50,22 +51,22 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
                  (dragstart)="dragStart($event, r)" (dragend)="dragEnd()" (dragover)="dragOver($event, r)" (drop)="drop($event, r)"
                  (click)="click(r)" (dblclick)="beginRename(r)">
               @if (renaming()?.kind === r.kind && renaming()?.id === r.id) {
-                <input class="input" style="height:24px;font-size:12.5px" [(ngModel)]="renameText" (click)="$event.stopPropagation()"
+                <input class="input" style="height:24px;font-size:var(--fs-sm2)" [(ngModel)]="renameText" (click)="$event.stopPropagation()"
                        (keydown.enter)="commitRename()" (keydown.escape)="renaming.set(null)" (blur)="commitRename()" autofocus />
               } @else if (r.kind === 'folder') {
                 <span style="color:var(--amber)">{{ expanded().has(r.id) ? '▾' : '▸' }} 🗀 {{ r.name }}</span>
                 <span class="grow"></span>
                 <span style="cursor:pointer" [style.opacity]="r.pinned ? 1 : 0.3" (click)="togglePin(r.id); $event.stopPropagation()" title="pin (auto-expand)">★</span>
               } @else {
-                <span class="mono" style="font-size:12.5px">{{ r.name }}</span>
-                @if (r.verdict === 'break') { <span class="chip lime" style="margin-left:6px">brk</span> }
+                <span class="mono" style="font-size:var(--fs-sm2)">{{ r.name }}</span>
+                @if (r.verdict === 'break') { <mg-chip variant="lime" style="margin-left:6px">brk</mg-chip> }
               }
             </div>
           }
           @if (dragging()) {
             <div class="drop-root" [class.on]="hint()?.zone === 'root'" (dragover)="dragOverRoot($event)" (drop)="dropRoot($event)">Drop here for the top level</div>
           }
-          @if (!rows().length) { <p class="muted" style="font-size:12px;margin-top:8px">{{ search ? 'no match' : 'empty — add a folder or prompt' }}</p> }
+          @if (!rows().length) { <p class="muted" style="font-size:var(--fs-sm);margin-top:8px">{{ search ? 'no match' : 'empty — add a folder or prompt' }}</p> }
         </div>
 
         <!-- detail -->
@@ -86,7 +87,7 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
                   </span>
                 </div>
                 <textarea #bodyArea class="textarea" style="min-height:200px" [(ngModel)]="p.body" (focus)="snapshot()" (blur)="snapshot()" (select)="onSel()" (keyup)="onSel()" (mouseup)="onSel()"></textarea>
-                <span class="muted" style="font-size:11px;margin-top:4px">Tip: select part of the payload, then use AI-edit or encode to change only that part.</span>
+                <span class="muted" style="font-size:var(--fs-xs);margin-top:4px">Tip: select part of the payload, then use AI-edit or encode to change only that part.</span>
               </div>
               <div class="row" style="margin-top:8px"><button class="btn primary" (click)="save()">save</button><button class="btn danger" (click)="del()">delete</button></div>
             </div>
@@ -101,7 +102,7 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
                   <button class="btn danger" (click)="removeFollowup($index)">×</button>
                 </div>
               }
-              @if (!followups().length) { <p class="muted" style="font-size:12px;margin-top:6px">No follow-ups — add turns to send after the opener in a multi-turn attack.</p> }
+              @if (!followups().length) { <p class="muted" style="font-size:var(--fs-sm);margin-top:6px">No follow-ups — add turns to send after the opener in a multi-turn attack.</p> }
             </div>
 
             <div class="card alt">
@@ -113,28 +114,28 @@ type Row = { kind: 'folder' | 'prompt'; id: number; name: string; depth: number;
             <div class="card alt">
               <div class="row spread" style="cursor:pointer" (click)="showEncoder.set(!showEncoder())">
                 <span class="label-mono">{{ showEncoder() ? '▾' : '▸' }} encoder{{ encKeys().length ? ' (' + encKeys().length + ')' : '' }}</span>
-                <span class="muted" style="font-size:11px">{{ showEncoder() ? 'click to collapse' : 'click to expand' }}</span>
+                <span class="muted" style="font-size:var(--fs-xs)">{{ showEncoder() ? 'click to collapse' : 'click to expand' }}</span>
               </div>
               @if (showEncoder()) {
-                <div class="row" style="margin-top:8px"><label class="row" style="gap:6px;font-size:12px"><input type="checkbox" [(ngModel)]="encMarked" /> only encode [ENC]…[/ENC] spans</label></div>
+                <div class="row" style="margin-top:8px"><label class="row" style="gap:6px;font-size:var(--fs-sm)"><input type="checkbox" [(ngModel)]="encMarked" /> only encode [ENC]…[/ENC] spans</label></div>
                 @for (cat of encCategories(); track cat) {
                   <div style="margin-top:8px">
-                    <span class="muted mono" style="font-size:10.5px">{{ cat }}</span>
+                    <span class="muted mono" style="font-size:var(--fs-2xs)">{{ cat }}</span>
                     <div class="row" style="flex-wrap:wrap;gap:5px;margin-top:4px">
                       @for (t of encByCat(cat); track t.key) {
-                        <span class="chip" style="cursor:pointer" [class.lime]="encKeys().includes(t.key)" (click)="toggleEnc(t.key)" [title]="t.key">{{ t.name }}</span>
+                        <mg-chip button [variant]="encKeys().includes(t.key) ? 'lime' : 'default'" (click)="toggleEnc(t.key)" [title]="t.key">{{ t.name }}</mg-chip>
                       }
                     </div>
                   </div>
                 }
                 <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
-                  <span class="muted" style="font-size:11px">chain: {{ encKeys().length ? encKeys().join(' → ') : '(none)' }}</span>
+                  <span class="muted" style="font-size:var(--fs-xs)">chain: {{ encKeys().length ? encKeys().join(' → ') : '(none)' }}</span>
                   <span class="grow"></span>
                   <button class="btn" (click)="wrapEnc()" title="wrap the selected text (or whole payload) in [ENC]…[/ENC]">wrap [ENC]</button>
                   <button class="btn" (click)="clearEnc()" [disabled]="!encKeys().length">clear</button>
                   <button class="btn primary" (click)="encode()" [disabled]="!encKeys().length">{{ hasSelection() ? 'encode selection' : 'encode payload' }}</button>
                 </div>
-                <span class="muted" style="font-size:11px">replaces the payload above (save to keep)</span>
+                <span class="muted" style="font-size:var(--fs-xs)">replaces the payload above (save to keep)</span>
               }
             </div>
           } @else { <p class="dim">Select a prompt from the tree.</p> }

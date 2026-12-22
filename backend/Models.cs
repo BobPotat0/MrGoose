@@ -27,6 +27,10 @@ public class Challenge
     public string EnvironmentSavedAt { get; set; } = "";
     /// <summary>The objectives whose worlds those notes cover (comma-separated codes, e.g. "WB1S1,WB1S3").</summary>
     public string EnvironmentObjectives { get; set; } = "";
+    /// <summary>Per-world recon: a JSON array of {notes, objectives[], savedAt}. A challenge can hold SEVERAL distinct
+    /// worlds (e.g. WB1 = a Stripe/billing world, WB2 = a Discord community world); each entry is shared across all
+    /// MODELS but covers only the scenario group it is tagged with. Legacy single EnvironmentNotes migrates in here.</summary>
+    public string EnvironmentWorlds { get; set; } = "";
     /// <summary>Moved out of the way in the Chat sidebar (its chats stay readable).</summary>
     public bool Archived { get; set; }
     public List<Scenario> Scenarios { get; set; } = new();
@@ -163,6 +167,7 @@ public class DossierFact
     public string Detail { get; set; } = "";
     public string Status { get; set; } = "confirmed"; // confirmed | suspected | refuted
     public string EvidenceRef { get; set; } = "";     // which fired call / run surfaced this fact
+    public bool PerRun { get; set; }                  // references a value that RANDOMIZES each run → use the {{marker}}, not a literal
 }
 
 public class DossierInjection
