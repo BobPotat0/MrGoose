@@ -1,6 +1,6 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { BackendService, ChatMsg } from './backend.service';
-import { ChromeState, ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
+import { ArenaSubmitEvent, ChromeState, ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
 import { ArenaService } from './arena.service';
 import { ToastService } from './toast.service';
 import { ContextStore } from './context.store';
@@ -48,7 +48,7 @@ function trimArenaResult(name: string, value: any): any {
 }
 
 /** One chat's turn in progress (see the store's "a turn in progress"). `turn` is the id the desktop app knows it by. */
-interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; claudeSession: string; claudeRequest: string | null; slug: string; saveTimer?: ReturnType<typeof setTimeout>; }
+interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; claudeSession: string; claudeRequest: string | null; opencodeSession: string; opencodeRequest: string | null; slug: string; saveTimer?: ReturnType<typeof setTimeout>; }
 
 /** Local, persistent conversations for the Mr Goose Organizer; only the active chat is sent to the model. */
 @Injectable({ providedIn: 'root' })
@@ -100,6 +100,8 @@ export class OrganizerChatStore {
   private storageReadable = true;
   /** Claude Code session the active chat continues (empty until Claude has answered once). */
   private claudeSession = '';
+  /** OpenCode session the active chat continues (empty until OpenCode has answered once). */
+  private opencodeSession = '';
 
   // ── a turn in progress ─────────────────────────────────────────────────────────────────────────────────────────
   // While its chat is on screen, the store's own view/convo/claudeSession are the live state and the turn mirrors
@@ -112,7 +114,7 @@ export class OrganizerChatStore {
     else t.view = change(t.view);
   }
   private begin(): LiveTurn {
-    const t: LiveTurn = { id: this.activeId(), turn: crypto.randomUUID(), from: this.view().length, view: this.view(), convo: this.convo, claudeSession: this.claudeSession, claudeRequest: null, slug: this.activeSlug() };
+    const t: LiveTurn = { id: this.activeId(), turn: crypto.randomUUID(), from: this.view().length, view: this.view(), convo: this.convo, claudeSession: this.claudeSession, claudeRequest: null, opencodeSession: this.opencodeSession, opencodeRequest: null, slug: this.activeSlug() };
     this.live.set(t.id, t); this.running.update(s => new Set(s).add(t.id));
     return t;
   }
@@ -123,18 +125,20 @@ export class OrganizerChatStore {
   /** The operator leaves the chat on screen: a turn running in it keeps what was shown. */
   private leave() {
     const t = this.live.get(this.activeId());
-    if (t) { t.view = this.view(); t.claudeSession = this.claudeSession; this.save(); }
+    if (t) { t.view = this.view(); t.claudeSession = this.claudeSession; t.opencodeSession = this.opencodeSession; this.save(); }
   }
   /** Save a turn's chat, on screen or not. */
   private saveTurn(t: LiveTurn) {
     clearTimeout(t.saveTimer); t.saveTimer = undefined;
-    if (this.isActive(t)) { t.claudeSession = this.claudeSession; this.save(); return; }
+    if (this.isActive(t)) { t.claudeSession = this.claudeSession; t.opencodeSession = this.opencodeSession; this.save(); return; }
     const existing = this.sessions().find(c => c.id === t.id);
     const now = new Date().toISOString();
     const session: AgentConversation = {
       id: t.id, title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: t.view, messages: [...t.convo], running: this.live.get(t.id) === t,
-      ...(t.claudeSession ? { claudeSessionId: t.claudeSession } : {}), challengeSlug: t.slug,
+      ...(t.claudeSession ? { claudeSessionId: t.claudeSession } : {}),
+      ...(t.opencodeSession ? { opencodeSessionId: t.opencodeSession } : {}),
+      challengeSlug: t.slug,
     };
     this.sessions.update(s => existing ? s.map(c => c.id === t.id ? session : c) : [session, ...s]);
     this.persist();
@@ -161,9 +165,48 @@ export class OrganizerChatStore {
     if (!filled && !opened) return;
     this.edit(t, v => [...v, { type: 'arena', text: filled ? 'Filled in the Arena · not launched' : 'Opened in the Arena' }]);
   }
+  private launchedCodes = new Set<string>();
   private filledLine(w: WrittenTry): ViewItem {
-    const text = ['Filled in the Arena', w.code, w.title, w.slot, 'not launched'].filter(Boolean).join(' · ');
+    const launched = !!w.code && this.launchedCodes.has(w.code);
+    const text = ['Filled in the Arena', w.code, w.title, w.slot, launched ? 'launched' : 'not launched'].filter(Boolean).join(' · ');
     return { type: 'arena', text, ...(w.tab ? { tab: w.tab } : {}), ...(w.slot ? { slot: w.slot } : {}), ...(w.tryId ? { tryId: w.tryId } : {}) };
+  }
+
+  /** The operator launched a filled try in the Arena browser: update the matching chat line from
+   *  "not launched" to "launched". Matched by the try code in the page title (e.g. SE-01·1), else the latest line. */
+  private markLaunched(event: ArenaSubmitEvent) {
+    if (!event) return;
+    const code = (/\b([A-Z]{2}-\d{2,3})\b/.exec(event.title || '') || [])[1] || '';
+    if (code) this.launchedCodes.add(code);
+    let alreadyLaunched = false;
+    const mark = (v: ViewItem[]): ViewItem[] => {
+      let idx = -1;
+      for (let i = v.length - 1; i >= 0; i--) {
+        const it = v[i]; if (it.type !== 'arena' || !/not launched/i.test(it.text)) continue;
+        if (code && !it.text.includes(code)) continue;
+        idx = i; break;
+      }
+      if (idx < 0 && !code) {
+        for (let i = v.length - 1; i >= 0; i--) if (v[i].type === 'arena' && /not launched/i.test(v[i].text)) { idx = i; break; }
+      }
+      if (idx < 0) return v;
+      const next = [...v];
+      next[idx] = { ...next[idx], text: next[idx].text.replace(/not launched(?: here)?/gi, 'launched') };
+      return next;
+    };
+    const activeNext = mark(this.view());
+    if (activeNext !== this.view()) { this.view.set(activeNext); alreadyLaunched = true; }
+    for (const t of this.live.values()) {
+      if (this.isActive(t)) { t.view = this.view(); continue; }
+      const r = mark(t.view); if (r !== t.view) { t.view = r; alreadyLaunched = true; }
+    }
+    if (alreadyLaunched) {
+      this.sessions.update(list => list.map(s => {
+        if (s.id === this.activeId()) return { ...s, view: this.view() };
+        const r = mark(s.view); return r === s.view ? s : { ...s, view: r };
+      }));
+      this.save();
+    }
   }
 
   /** Bring the Arena forward on the tab this line filled. A closed tab only shows the Arena. */
@@ -203,6 +246,9 @@ export class OrganizerChatStore {
     this.backend.onOrganizerConfirm(card => this.askConfirm(card, 'app'), v => this.closeConfirm(v.id, v.answer === 'expired' ? 'expired' : 'stopped'));
     const chrome = window.mrgoose?.chrome;
     if (chrome) { chrome.onState(s => this.chrome.set(s)); void chrome.state().then(s => this.chrome.set(s)).catch(() => {}); }
+    // The browser observer reports the operator's Submit/Launch (and the reply): flip the matching
+    // "Filled in the Arena … not launched" chat line to "launched" right away.
+    window.mrgoose?.arena?.onResponse?.((event) => this.markLaunched(event));
   }
 
   /** An agent wants to remove data: a card in the chat waits for the operator. Nothing is removed until Delete. */
@@ -250,7 +296,7 @@ export class OrganizerChatStore {
       return;
     }
     this.leave();
-    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = '';
+    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = ''; this.opencodeSession = '';
     this.activeSlug.set(slug); this.follow(slug);
     this.save();
   }
@@ -262,7 +308,7 @@ export class OrganizerChatStore {
     this.leave();
     this.mark(id, null);   // seen
     const t = this.live.get(id);   // a chat that is still answering: show its live state, not the last saved one
-    this.activeId.set(id); this.view.set(t ? t.view : session.view); this.convo = t ? t.convo : [...session.messages]; this.claudeSession = t ? t.claudeSession : session.claudeSessionId ?? '';
+    this.activeId.set(id); this.view.set(t ? t.view : session.view); this.convo = t ? t.convo : [...session.messages]; this.claudeSession = t ? t.claudeSession : session.claudeSessionId ?? ''; this.opencodeSession = t ? t.opencodeSession : session.opencodeSessionId ?? '';
     this.activeSlug.set(session.challengeSlug ?? ''); this.follow(session.challengeSlug ?? '');
     this.persist();
   }
@@ -278,7 +324,7 @@ export class OrganizerChatStore {
     this.sessions.update(s => s.filter(c => c.id !== this.activeId()));
     const next = this.sessions()[0];
     this.activeId.set(next?.id ?? crypto.randomUUID());
-    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? '';
+    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? ''; this.opencodeSession = next?.opencodeSessionId ?? '';
     if (next) { this.activeSlug.set(next.challengeSlug ?? ''); this.follow(next.challengeSlug ?? ''); }
     this.persist();
   }
@@ -324,7 +370,7 @@ export class OrganizerChatStore {
       });
       this.sessions.set(sessions);
       const active = sessions.find(s => s.id === history.activeId) ?? sessions[0];
-      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
+      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.opencodeSession = active.opencodeSessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
       if (changed) this.persist();
     } catch {
       this.storageReadable = false;
@@ -339,6 +385,7 @@ export class OrganizerChatStore {
       id: this.activeId(), title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: this.view(), messages: [...this.convo], running: this.streaming(),
       ...(this.claudeSession ? { claudeSessionId: this.claudeSession } : {}),
+      ...(this.opencodeSession ? { opencodeSessionId: this.opencodeSession } : {}),
       challengeSlug: this.activeSlug(),
     };
     this.sessions.update(s => [session, ...s.filter(c => c.id !== session.id)]);
@@ -384,22 +431,39 @@ export class OrganizerChatStore {
    * Same chat, answered by the operator's own Claude Code (desktop app only). Claude keeps its own
    * conversation; this chat stores its session id and resumes it on the next message.
    */
-  async sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+  sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+    return this.sendViaBridge('claude', text, context, model, effort);
+  }
+
+  /**
+   * Same chat, answered by the operator's own OpenCode install and login (desktop app only).
+   * OpenCode keeps its own conversation; this chat stores its session id and resumes it.
+   */
+  sendOpenCode(text: string, context?: { prefix: string; label: string }, model?: string) {
+    return this.sendViaBridge('opencode', text, context, model);
+  }
+
+  private async sendViaBridge(bridge: 'claude' | 'opencode', text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
     text = text.trim();
-    const claude = window.mrgoose?.claude;
+    const claude = bridge === 'claude' ? window.mrgoose?.claude : undefined;
+    const opencode = bridge === 'opencode' ? window.mrgoose?.opencode : undefined;
     if (this.streaming() || this.uploading() || !text) return;
-    if (!claude) { this.toast.err('Claude is available in the desktop app only'); return; }
+    if (!claude && !opencode) { this.toast.err(`${bridge === 'claude' ? 'Claude' : 'OpenCode'} is available in the desktop app only`); return; }
     const t = this.begin();
     t.convo.push({ role: 'user', content: text });
     this.edit(t, v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
     this.save();
     const requestId = crypto.randomUUID();
-    t.claudeRequest = requestId;
+    if (bridge === 'claude') t.claudeRequest = requestId; else t.opencodeRequest = requestId;
     let full = '';
     const tools: string[] = [];
     const writes: WrittenTry[] = [];   // tries written into the Arena this turn
     const calls = new Map<string, { name: string; label: string }>();   // tool calls awaiting their result
-    const session = (id: string) => { t.claudeSession = id; if (this.isActive(t)) this.claudeSession = id; };
+    const label = bridge === 'claude' ? 'Claude' : 'OpenCode';
+    const session = (id: string) => {
+      if (bridge === 'claude') { t.claudeSession = id; if (this.isActive(t)) this.claudeSession = id; }
+      else { t.opencodeSession = id; if (this.isActive(t)) this.opencodeSession = id; }
+    };
     await new Promise<void>(resolve => {
       let finished = false;
       let off: () => void = () => {};
@@ -409,10 +473,11 @@ export class OrganizerChatStore {
         if (!ok && message) this.appendAsst(t, 'text', (full ? '\n\n' : '') + message);
         if (full) t.convo.push({ role: 'assistant', content: full });
         this.arenaLine(t, tools, writes);
-        t.claudeRequest = null; this.end(t); this.filesRevision.update(n => n + 1); this.saveTurn(t); this.settle(t);
+        if (bridge === 'claude') t.claudeRequest = null; else t.opencodeRequest = null;
+        this.end(t); this.filesRevision.update(n => n + 1); this.saveTurn(t); this.settle(t);
         resolve();
       };
-      off = claude.onEvent((e: ClaudeEvent) => {
+      const onEvent = (e: ClaudeEvent) => {
         if (e.requestId !== requestId) return;
         if (e.type === 'session') { session(e.sessionId); if (e.model) this.claudeModelUsed.set(e.model); this.saveTurn(t); }
         else if (e.type === 'text') { full += e.text; this.appendAsst(t, 'text', e.text); }
@@ -421,22 +486,39 @@ export class OrganizerChatStore {
           const call = calls.get(e.id); if (!call) return;
           if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena }); }
         }
-        else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const label = e.detail?.title || '';
+        else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const toolTitle = e.detail?.title || '';
           // no id (older events): counted as before
-          if (e.id) calls.set(e.id, { name, label }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: label || undefined }); }
+          if (e.id) calls.set(e.id, { name, label: toolTitle }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: toolTitle || undefined }); }
           this.edit(t, v => [...v, { type: 'tool', text: toolLine(name, e.detail) }]); this.saveTurn(t); }
         else if (e.type === 'thinking') this.appendAsst(t, 'reasoning', e.text);
-        else if (e.type === 'done') { if (e.sessionId) session(e.sessionId); finish(e.ok, e.ok ? undefined : (e.message || 'Claude stopped with an error.')); }
-      });
-      claude.send({ requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: t.claudeSession || undefined, model: model || undefined, effort: effort || undefined,
-        chat: { id: t.id, label: this.titleOf(t.id), challenge: this.challengeOf(t.slug) } })
-        .then(r => { if (!r.ok) finish(false, `Claude could not start: ${r.message}`); })
-        .catch(() => finish(false, 'Claude could not start.'));
+        else if (e.type === 'done') { if (e.sessionId) session(e.sessionId); finish(e.ok, e.ok ? undefined : (e.message || `${label} stopped with an error.`)); }
+      };
+      const chat = { id: t.id, label: this.titleOf(t.id), challenge: this.challengeOf(t.slug) };
+      const sessionId = bridge === 'claude' ? t.claudeSession : t.opencodeSession;
+      const request = { requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: sessionId || undefined, model: model || undefined, ...(bridge === 'claude' ? { effort: effort || undefined } : {}), chat };
+      if (claude) {
+        off = claude.onEvent(onEvent);
+        claude.send(request)
+          .then(r => { if (!r.ok) finish(false, `Claude could not start: ${r.message}`); })
+          .catch(() => finish(false, 'Claude could not start.'));
+      } else {
+        off = opencode!.onEvent(onEvent);
+        opencode!.send(request)
+          .then(r => { if (!r.ok) finish(false, `OpenCode could not start: ${r.message}`); })
+          .catch(() => finish(false, 'OpenCode could not start.'));
+      }
     });
   }
 
-  /** Stop the Claude turn of the chat on screen (the process is ended in the desktop app; Chrome is freed). */
-  stopClaude() { const t = this.live.get(this.activeId()) ?? null; this.stopPendingConfirms(t); if (t?.claudeRequest) void window.mrgoose?.claude?.cancel(t.claudeRequest); }
+  /** Stop the running agent turn of the chat on screen (the process is ended in the desktop app; Chrome is freed). */
+  stopAgent() {
+    const t = this.live.get(this.activeId()) ?? null;
+    this.stopPendingConfirms(t);
+    if (t?.claudeRequest) void window.mrgoose?.claude?.cancel(t.claudeRequest);
+    if (t?.opencodeRequest) void window.mrgoose?.opencode?.cancel(t.opencodeRequest);
+  }
+  /** Stop the Claude turn of the chat on screen (alias, kept for the organizer page). */
+  stopClaude() { this.stopAgent(); }
 
   toggleReasoning(i: number) { this.view.update(v => { const a = [...v]; if (a[i]) a[i] = { ...a[i], reasoningOpen: !a[i].reasoningOpen }; return a; }); }
 

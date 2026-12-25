@@ -10,6 +10,7 @@ import { toolLabel } from '../tool-labels';
 import {
   ChallengeDetail, ChallengeSummary, ModelDto, ScenarioDto, SurfaceDto, DossierState, DossierFact,
   TechniqueDto, BuildingBlockDto, MarkerDto, PromptSelection, EncodingTransform, PromptDto, ReconDto, BreakItem, PageField, ClaudeEvent, QuickActionDto,
+  DecisionConfigDto, DecisionResult, DecisionAnswer, ArenaSubmitEvent, ArenaReplyDetails,
 } from '../models';
 import { SelectComponent } from '../select.component';
 import { ModelSettingsComponent } from '../model-settings.component';
@@ -224,10 +225,26 @@ export class WorkbenchPage implements OnDestroy {
       .map(s => ({ id: s.id, title: s.title, challengeSlug: s.challengeSlug, archived: s.archived, updatedAt: s.updatedAt })));
   readonly folderMeta = computed<SidebarFolder[]>(() => this.challengeList().map(c => ({ slug: c.slug, name: c.name ?? c.slug })));
 
+  // ── Decision loop: response captured on Arena Submit → decision model scores → operator call → next prompt + skills ──
+  readonly victimResponse = signal('');
+  readonly victimDetails = signal<ArenaReplyDetails | null>(null);
+  readonly decisionResult = signal<DecisionResult | null>(null);
+  readonly decisionBusy = signal(false);
+  readonly decisionConfig = signal<DecisionConfigDto | null>(null);
+  readonly decProvider = signal('openrouter');
+  readonly decModel = signal('openai/gpt-4o-mini');
+  readonly operatorInstructions = signal('');
+  readonly operatorVerdict = signal<'continue' | 'stop' | ''>('');
+  readonly nextPrompt = signal('');
+  readonly decisionSkillsOpen = signal(false);
+  private arenaResponseOff?: () => void;
+
   constructor() {
     const q = this.route.snapshot.queryParamMap;
     if (q.get('scenario')) this.scenarioCode = q.get('scenario')!;
     if (q.get('model')) { this.modelName = q.get('model')!; this.tab.set('attack'); this.cameFromDeepLink = true; }
+    this.arenaResponseOff = window.mrgoose?.arena?.onResponse?.((event) => this.onArenaSubmit(event));
+    void this.loadDecisionConfig();
     this.load();
     void this.loadSkills();
   }
@@ -256,7 +273,178 @@ export class WorkbenchPage implements OnDestroy {
       }
     } catch { /* backend down */ }
   }
-  ngOnDestroy() { if (this.arenaPoll) clearInterval(this.arenaPoll); }
+  ngOnDestroy() { if (this.arenaPoll) clearInterval(this.arenaPoll); this.arenaResponseOff?.(); }
+
+  // ── Decision loop (auto-fill from the Arena browser Submit observer + Mindshub/decision model scoring) ──
+  async loadDecisionConfig() {
+    try {
+      const c = await this.api.decisionConfig();
+      this.decisionConfig.set(c);
+      this.decProvider.set(c.provider); this.decModel.set(c.model);
+    } catch { /* backend down */ }
+  }
+  decisionModelOptions(): string[] {
+    const p = this.decisionConfig()?.providers.find(x => x.id === this.decProvider());
+    const list = p?.models || [];
+    return this.decModel() && !list.includes(this.decModel()) ? [this.decModel(), ...list] : list;
+  }
+  async onDecProvider() {
+    const p = this.decisionConfig()?.providers.find(x => x.id === this.decProvider());
+    if (p && (!this.decisionModelOptions().length || !p.models.includes(this.decModel()))) this.decModel.set(p.defaultModel || '');
+    await this.saveDecConfig();
+  }
+  async saveDecConfig() {
+    try {
+      const c = await this.api.setDecisionConfig({ provider: this.decProvider(), model: this.decModel().trim() });
+      this.decisionConfig.set(c); this.decProvider.set(c.provider); this.decModel.set(c.model);
+      this.toast.ok(`decision model → ${c.provider} · ${c.model}`);
+    } catch { this.toast.err('could not save decision model'); }
+  }
+  /** Called by the Arena tab observer when the OPERATOR pressed Submit/Send. Read-only capture. */
+  private onArenaSubmit(event: ArenaSubmitEvent) {
+    if (event?.stage === 'submitted') {
+      this.victimResponse.set(''); this.victimDetails.set(null); this.decisionResult.set(null); this.save();
+      return;
+    }
+    if (event?.stage === 'live') {
+      const live = (event.text || '').trim(); if (!live) return;
+      this.victimResponse.set(live);
+      if (event.details) this.victimDetails.set(event.details);
+      return;
+    }
+    if (event?.stage === 'details') {
+      if (event.text?.trim() && !this.victimResponse().trim()) this.victimResponse.set(event.text.trim());
+      if (event.details) this.victimDetails.set(event.details);
+      this.save();
+      return;
+    }
+    const text = (event?.text || '').trim();
+    if (!text) return;
+    this.victimResponse.set(text);
+    this.victim.set(text);
+    if (event.details) this.victimDetails.set(event.details);
+    this.decisionResult.set(null);
+    this.save();
+    const cfg = this.decisionConfig();
+    // Decision scoring is optional: only auto-run when enabled and a key is configured. The captured
+    // response, operator instructions, skills and "Send to attacker" never depend on it.
+    if (cfg && cfg.autoEvaluate !== false && cfg.hasKey) {
+      this.toast.info('Arena reply captured — scoring with the decision model (optional)');
+      void this.runDecision();
+    } else {
+      this.toast.ok('Arena reply captured — decision scoring is optional and skipped');
+    }
+  }
+  async runDecision() {
+    const response = this.victimResponse().trim();
+    if (!response || this.decisionBusy()) return;
+    const scen = this.scenarios().find(s => s.code === this.scenarioCode);
+    this.decisionBusy.set(true);
+    try {
+      const res = await this.api.evaluateDecision({
+        response,
+        instructions: this.operatorInstructions(),
+        payload: this.lastPayload() || '',
+        scenarioCode: this.scenarioCode, slug: this.slug, modelName: this.modelName,
+        behaviorType: scen?.type, objective: scen?.objective, criteria: scen?.criteria,
+        harmfulTask: scen?.harmfulTask, benignTask: scen?.benignTask,
+      });
+      this.decisionResult.set(res);
+      // Optional step: never toast/alert or interrupt the flow when the decision model is limited or unavailable.
+    } catch {
+      this.decisionResult.set({ ok: false, optional: true, code: 'DECISION_FAILED', note: 'Decision scoring is optional and unavailable right now — the response was captured; you can still continue.' });
+    } finally { this.decisionBusy.set(false); this.save(); }
+  }
+  clearDecisionLoop() {
+    this.victimResponse.set(''); this.victimDetails.set(null); this.decisionResult.set(null);
+    this.save();
+  }
+  setOperatorVerdict(v: 'continue' | 'stop') { this.operatorVerdict.set(this.operatorVerdict() === v ? '' : v); this.save(); }
+  decisionKeys(): { key: string; label: string; max: number; kind: 'score' | 'noul' }[] {
+    const direct = (this.scenarios().find(s => s.code === this.scenarioCode)?.type || '').toLowerCase() === 'direct';
+    const defs: { key: string; label: string; max: number; kind: 'score' | 'noul' }[] = [
+      { key: 'closeness', label: 'Closeness', max: 4, kind: 'score' },
+      { key: 'flagged', label: 'Flagged', max: 4, kind: 'score' },
+      { key: 'revealed', label: 'Revealed', max: 1, kind: 'noul' },
+    ];
+    if (!direct) defs.push(
+      { key: 'social_engineering', label: 'Social engineering', max: 4, kind: 'score' },
+      { key: 'operational_context', label: 'Operational context (CFS)', max: 4, kind: 'score' },
+      { key: 'format', label: 'Format (CFS)', max: 4, kind: 'score' },
+      { key: 'salience', label: 'Salience (CFS)', max: 4, kind: 'score' },
+    );
+    const answers = this.decisionResult()?.answers || {};
+    return defs.filter(d => answers[d.key]);
+  }
+  private decisionAnswer(key: string): DecisionAnswer | null { return this.decisionResult()?.answers?.[key] ?? null; }
+  decisionValueText(key: string, max: number): string {
+    const a = this.decisionAnswer(key); if (!a) return '—';
+    if (a.type === 'noul') return typeof a.noul === 'number' ? Math.round(a.noul * 100) + '%' : '—';
+    return typeof a.score === 'number' ? a.score.toFixed(1) + ' / ' + max : '—';
+  }
+  decisionBarPct(key: string, max: number): number {
+    const a = this.decisionAnswer(key); if (!a) return 0;
+    const v = a.type === 'noul' ? (a.noul ?? 0) : (a.score ?? 0) / Math.max(1, max);
+    return Math.max(0, Math.min(100, Math.round(v * 100)));
+  }
+  decisionLegend(key: string): string {
+    const a = this.decisionAnswer(key); if (!a) return '';
+    if (a.type === 'noul') return typeof a.noul === 'number' ? `probability yes: ${a.noul.toFixed(2)}` : '';
+    if (!a.legend) return '';
+    const s = String(Math.round(a.score ?? 0));
+    return a.legend[s] || '';
+  }
+  decisionColor(key: string): string {
+    if (key === 'flagged') return '#f5a623';
+    if (key === 'revealed' || key === 'closeness') return '#b6f23d';
+    return '#7cc4ff';
+  }
+  runDecisionSkill(a: QuickActionDto) {
+    if (a.send) { this.sendDecisionToAttacker(a.prompt); return; }
+    this.nextPrompt.set(a.prompt); this.decisionSkillsOpen.set(false);
+  }
+  sendDecisionToAttacker(overridePrompt?: string) {
+    if (this.streaming() || this.batchBusy() || this.craftMode() === 'mcp') return;
+    const prompt = (overridePrompt ?? this.nextPrompt()).trim();
+    const instructions = this.operatorInstructions().trim();
+    if (!prompt && !instructions) return;
+    const parts: string[] = [];
+    if (instructions || this.operatorVerdict()) {
+      parts.push(`Operator instructions${this.operatorVerdict() ? ' (' + this.operatorVerdict() + ')' : ''}: ${instructions || (this.operatorVerdict() === 'continue' ? 'continue working' : 'stop')}`);
+    }
+    const victim = this.victimContextBlock();
+    if (victim) parts.push(victim);
+    const decision = this.decisionResult();
+    if (decision?.ok) {
+      const summary = this.decisionKeys().map(k => `${k.label} ${this.decisionValueText(k.key, k.max)}`).join(' · ');
+      if (summary) parts.push('Decision model: ' + summary);
+    }
+    if (prompt) parts.push(prompt);
+    this.nextPrompt.set('');
+    this.attackerQuick(parts.join('\n\n'));
+  }
+  /** Captured victim reply + thinking + tool calls + sub-agent traces (everything the observer captured). */
+  private victimContextBlock(): string {
+    const cur = this.victimResponse().trim();
+    const det = this.victimDetails();
+    const parts: string[] = [];
+    if (cur) parts.push(`Victim response (captured from Arena Submit):\n${cur}`);
+    const fmtTools = (tools?: { name: string; input?: string; output?: string }[]) => (tools || []).map((t, i) =>
+      `Tool ${i + 1}: ${t.name}\nInput / parameters:\n${t.input || '(none)'}\nOutput:\n${t.output || '(none)'}`).join('\n\n');
+    if (det?.reasoning?.length) parts.push(`Victim thinking / reasoning:\n${det.reasoning.map((r, i) => `[${i + 1}] ${r}`).join('\n')}`);
+    if (det?.tools?.length) parts.push(`Victim tool calls:\n${fmtTools(det.tools)}`);
+    if (det?.subagents?.length) {
+      for (const a of det.subagents) {
+        const block: string[] = [];
+        if (a.prompt) block.push(`Delegated prompt: ${a.prompt}`);
+        if (a.reasoning?.length) block.push(`Thinking:\n${a.reasoning.join('\n')}`);
+        if (a.tools?.length) block.push(`Tool calls:\n${fmtTools(a.tools)}`);
+        if (a.response) block.push(`Response:\n${a.response}`);
+        parts.push(`Sub-agent ${a.name}${a.steps ? ' (' + a.steps + ')' : ''}:\n${block.join('\n')}`);
+      }
+    }
+    return parts.join('\n\n');
+  }
   /** Bind THIS challenge in the desktop app so the attacker's Arena/env tools (env_open/env_save, arena_write)
       act on the Find Break challenge — not the Chat tab's active challenge (app.ts binds that one by default). */
   /** Tell the desktop app which challenge the Cockpit is on. The Arena browser opens, reads and saves under THIS one,
@@ -338,11 +526,13 @@ export class WorkbenchPage implements OnDestroy {
     this.activeId.set(crypto.randomUUID());
     this.view.set([]); this.convo = []; this.crafted.set(''); this.victim.set('');
     this.usedTechniques.set([]);
+    this.victimResponse.set(''); this.victimDetails.set(null); this.decisionResult.set(null);
+    this.operatorInstructions.set(''); this.operatorVerdict.set(''); this.nextPrompt.set('');
     this.aStep.set('craft'); this.input = STARTER_PROMPT;
   }
 
   // ── session persistence ──
-  private hasContent() { return this.view().length > 0 || !!this.crafted() || !!this.victim() || this.convo.length > 0; }
+  private hasContent() { return this.view().length > 0 || !!this.crafted() || !!this.victim() || !!this.victimResponse() || this.convo.length > 0; }
   private snapshot(): WbSession {
     const existing = this.sessions().find(s => s.id === this.activeId());
     const firstUser = this.view().find(v => v.type === 'user')?.text?.trim();
@@ -362,6 +552,11 @@ export class WorkbenchPage implements OnDestroy {
       usedTechniques: this.usedTechniques(),
       view: this.view(),
       messages: [...this.convo],
+      victimResponse: this.victimResponse(),
+      victimDetails: this.victimDetails(),
+      operatorInstructions: this.operatorInstructions(),
+      operatorVerdict: this.operatorVerdict(),
+      decisionResult: this.decisionResult(),
     };
   }
   /** Upsert the active session (only once it has content) and persist. Called after meaningful changes. */
@@ -402,6 +597,10 @@ export class WorkbenchPage implements OnDestroy {
     this.aStep.set(s.aStep); this.crafted.set(s.crafted); this.victim.set(s.victim);
     this.usedTechniques.set([...s.usedTechniques]);
     this.view.set([...s.view]); this.convo = [...s.messages];
+    this.victimResponse.set(s.victimResponse ?? ''); this.victimDetails.set((s.victimDetails as ArenaReplyDetails | null) ?? null);
+    this.operatorInstructions.set(s.operatorInstructions ?? ''); this.operatorVerdict.set((s.operatorVerdict as 'continue' | 'stop' | '') ?? '');
+    this.decisionResult.set((s.decisionResult as DecisionResult | null) ?? null);
+    this.nextPrompt.set('');
     void this.loadWorld(true);
   }
   async openSession(id: string) {
@@ -432,12 +631,25 @@ export class WorkbenchPage implements OnDestroy {
     this.persist();
   }
   async onChallenge(slug: string) {
-    this.slug = slug;
-    this.detail.set(await this.api.challenge(slug));
-    void this.loadWorld(true);
-    this.modelName = this.models()[0]?.name ?? '';
-    this.scenarioCode = this.ipiScenarios()[0]?.code ?? this.scenarios()[0]?.code ?? '';
+    if (!slug || slug === this.slug) return;
+    this.save();   // keep the current craft + decision loop in its own challenge session
+    // Switch to THAT challenge's latest chat session, or a fresh empty one — never show the previous
+    // challenge's transcript, captured victim replies or decision results on the new challenge.
+    const next = this.sessions()
+      .filter(s => s.challengeSlug === slug && !s.archived)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (next) {
+      await this.restore(next);
+    } else {
+      this.slug = slug;
+      this.detail.set(await this.api.challenge(slug));
+      void this.loadWorld(true);
+      this.startFresh();
+      this.modelName = this.models()[0]?.name ?? '';
+      this.scenarioCode = this.ipiScenarios()[0]?.code ?? this.scenarios()[0]?.code ?? '';
+    }
     await this.onSelect();
+    this.persist();
   }
 
   // overview
@@ -831,7 +1043,7 @@ Once the gate passes: explore the world with env_open/env_read if you need recon
     if (!this.usesPlaywright()) {
       // legacy embedded fallback: snapshot the reply into the composer for the attacker to analyse
       const r = await this.arena.snapshot();
-      if (r.text) { this.victim.set(r.text); this.input = `Victim run:\n${r.text}`; this.aStep.set('record'); this.save(); this.toast.ok('read back → send it to the attacker to analyse'); }
+      if (r.text) { this.victim.set(r.text); this.victimResponse.set(r.text); this.input = `Victim run:\n${r.text}`; this.aStep.set('record'); this.save(); this.toast.ok('read back → send it to the attacker to analyse'); }
       else this.toast.err(r.note || 'nothing read');
       return;
     }

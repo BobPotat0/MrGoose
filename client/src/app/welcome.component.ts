@@ -5,7 +5,7 @@ import { ApiService } from './api.service';
 import { BackendService } from './backend.service';
 import { ContextStore } from './context.store';
 import { OrganizerChatStore } from './organizer-chat.store';
-import { ClaudeStatus } from './models';
+import { ClaudeStatus, OpenCodeStatus } from './models';
 import { challengeSlugFromUrl, nameFromSlug, newChallengeSlug } from './challenge-link';
 
 const DONE_KEY = 'mg.welcomed';
@@ -15,7 +15,7 @@ const DONE_KEY = 'mg.welcomed';
 export class OnboardingStore {
   readonly open = signal(false);
   /** Agent picked in the welcome; Chat switches to it. */
-  readonly agent = signal<'claude' | 'direct' | null>(null);
+  readonly agent = signal<'claude' | 'opencode' | 'direct' | null>(null);
 
   /** Called once at startup. Someone who already has chats is not a new user. */
   init(hasChats: boolean) {
@@ -83,6 +83,29 @@ const PIXELS = GOOSE.flatMap(([x, y, w]) => Array.from({ length: w }, (_, i) => 
                 <p class="wl-hint">Each step opens a terminal so you can see what runs. This updates by itself.
                   @if (!claude()?.installed) { <button class="link" type="button" (click)="locate()">Already installed? Find it</button> }</p>
               }
+            } @else if (mode() === 'opencode') {
+              <p class="wl-sub">Mr Goose works through OpenCode on this PC, with your own OpenCode install and login.</p>
+              @if (!opencode()) {
+                <div class="wl-box"><span class="wl-spin" aria-hidden="true"></span><span class="shimmer-text">Looking for OpenCode…</span></div>
+              } @else if (opencodeReady()) {
+                <div class="wl-box wl-ready"><span class="wl-tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg></span>
+                  <div><b>OpenCode is ready</b><span>Found on this PC and signed in</span></div></div>
+              } @else {
+                <ol class="wl-todo">
+                  <li [class.done]="opencode()?.installed">
+                    <span class="wl-num">@if (opencode()?.installed) { <svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg> } @else { 1 }</span>
+                    <span class="grow">@if (opencode()?.installed) { OpenCode is installed } @else { Install OpenCode }</span>
+                    @if (!opencode()?.installed) { <button class="btn primary" type="button" (click)="setupOpenCode('install')">Install</button> }
+                  </li>
+                  <li [class.done]="opencode()?.loggedIn">
+                    <span class="wl-num">@if (opencode()?.loggedIn) { <svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg> } @else { 2 }</span>
+                    <span class="grow">Sign in with your OpenCode account</span>
+                    @if (!opencode()?.loggedIn) { <button class="btn" [class.primary]="opencode()?.installed" type="button" (click)="setupOpenCode('signin')" [disabled]="!opencode()?.installed">Sign in</button> }
+                  </li>
+                </ol>
+                <p class="wl-hint">Each step opens a terminal so you can see what runs. This updates by itself.
+                  @if (!opencode()?.installed) { <button class="link" type="button" (click)="locateOpenCode()">Already installed? Find it</button> }</p>
+              }
             } @else {
               <p class="wl-sub">Mr Goose talks to models through your OpenRouter key. It's stored encrypted on this PC.</p>
               @if (hasKey()) {
@@ -98,7 +121,9 @@ const PIXELS = GOOSE.flatMap(([x, y, w]) => Array.from({ length: w }, (_, i) => 
             }
             <div class="wl-foot">
               @if (backend.inElectron) {
-                <button class="link" type="button" (click)="switchAgent()">{{ mode() === 'claude' ? 'Use an OpenRouter key instead' : 'Use Claude Code instead' }}</button>
+                @if (mode() !== 'claude') { <button class="link" type="button" (click)="useAgent('claude')">Use Claude Code instead</button> }
+                @if (mode() !== 'opencode') { <button class="link" type="button" (click)="useAgent('opencode')">Use OpenCode instead</button> }
+                @if (mode() !== 'direct') { <button class="link" type="button" (click)="useAgent('direct')">Use an OpenRouter key instead</button> }
               }
               <span class="grow"></span>
               @if (agentReady()) { <button class="btn primary" type="button" (click)="toChallenge()">Continue</button> }
@@ -151,11 +176,13 @@ export class WelcomeComponent implements OnDestroy {
   readonly leaving = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
-  readonly mode = signal<'claude' | 'direct'>(window.mrgoose?.claude ? 'claude' : 'direct');
+  readonly mode = signal<'claude' | 'opencode' | 'direct'>(window.mrgoose?.claude ? 'claude' : 'direct');
   readonly claude = signal<ClaudeStatus | null>(null);
+  readonly opencode = signal<OpenCodeStatus | null>(null);
   readonly hasKey = signal(false);
   readonly claudeReady = computed(() => !!this.claude()?.installed && !!this.claude()?.loggedIn);
-  readonly agentReady = computed(() => this.mode() === 'claude' ? this.claudeReady() : this.hasKey());
+  readonly opencodeReady = computed(() => !!this.opencode()?.installed && !!this.opencode()?.loggedIn);
+  readonly agentReady = computed(() => this.mode() === 'claude' ? this.claudeReady() : this.mode() === 'opencode' ? this.opencodeReady() : this.hasKey());
   keyDraft = ''; linkDraft = '';
   private poll?: ReturnType<typeof setInterval>;
 
@@ -173,13 +200,21 @@ export class WelcomeComponent implements OnDestroy {
       try { status = await window.mrgoose!.claude!.status(); } catch { status = { installed: false, message: 'Could not check for Claude Code.' }; }
       if (!this.claude()) await new Promise(r => setTimeout(r, Math.max(0, 900 - (Date.now() - begun))));   // let "Looking…" read
       this.claude.set(status);
+    } else if (this.mode() === 'opencode') {
+      const begun = Date.now();
+      let status: OpenCodeStatus;
+      try { status = await window.mrgoose!.opencode!.status(); } catch { status = { installed: false, message: 'Could not check for OpenCode.' }; }
+      if (!this.opencode()) await new Promise(r => setTimeout(r, Math.max(0, 900 - (Date.now() - begun))));
+      this.opencode.set(status);
     } else {
       try { this.hasKey.set(!!(await this.api.settings()).hasKey); } catch { /* backend not up yet */ }
     }
   }
-  switchAgent() { this.mode.set(this.mode() === 'claude' ? 'direct' : 'claude'); this.checkAgent(); }
+  useAgent(mode: 'claude' | 'opencode' | 'direct') { this.mode.set(mode); this.checkAgent(); }
   async setup(kind: 'install' | 'signin') { try { await window.mrgoose!.claude!.setup(kind); } catch { /* the terminal didn't open; the step stays */ } }
   async locate() { try { this.claude.set(await window.mrgoose!.claude!.locate()); } catch { /* picker closed */ } }
+  async setupOpenCode(kind: 'install' | 'signin') { try { await window.mrgoose!.opencode!.setup(kind); } catch { /* the terminal didn't open; the step stays */ } }
+  async locateOpenCode() { try { this.opencode.set(await window.mrgoose!.opencode!.locate()); } catch { /* picker closed */ } }
 
   async saveKey(e: Event) {
     e.preventDefault();

@@ -47,6 +47,7 @@ builder.Services.AddSingleton<OpenRouterClient>();
 builder.Services.AddScoped<ImportService>();
 builder.Services.AddScoped<AttackerService>();
 builder.Services.AddScoped<FinderService>();
+builder.Services.AddScoped<DecisionService>();
 builder.Services.AddScoped<OrganizerService>();
 builder.Services.AddScoped<OrganizerFileService>();
 builder.Services.AddScoped<LibraryQueryService>();

@@ -7,6 +7,8 @@ import {
   ScenarioDto, FinderSummary, ChatSessionDto, ChatTurnDto, JudgeResult, FolderDto,
   KnowledgeNote, OrganizerDoc, OrganizerSystem, KeyInfo, ModelInfo, UsageInfo, OrganizerFileInfo, OrganizerFileContent,
   SourceLinkDto, SourceDocDto, QuickActionDto,
+  DecisionConfigDto, DecisionEvalRequest, DecisionResult,
+  DecisionParamDto, DecisionParamsStateDto, DecisionParamsPreviewDto,
 } from './models';
 
 /** Typed REST wrapper over the C# backend. Methods return Promises for easy async/await in pages. */
@@ -140,6 +142,23 @@ export class ApiService {
 
   settings() { return firstValueFrom(this.http.get<SettingsDto>(this.url('/api/settings'))); }
   setSetting(key: string, value: string) { return firstValueFrom(this.http.put(this.url('/api/settings'), { key, value })); }
+
+  // Decision model (response loop): provider/model/key config + evaluation.
+  decisionConfig() { return firstValueFrom(this.http.get<DecisionConfigDto>(this.url('/api/decision/config'))); }
+  setDecisionConfig(c: { provider?: string; model?: string; baseUrl?: string; apiKey?: string; clearKey?: boolean; autoEvaluate?: boolean }) {
+    return firstValueFrom(this.http.put<DecisionConfigDto>(this.url('/api/decision/config'), c));
+  }
+  evaluateDecision(req: DecisionEvalRequest) { return firstValueFrom(this.http.post<DecisionResult>(this.url('/api/decision/evaluate'), req)); }
+  decisionParams() { return firstValueFrom(this.http.get<DecisionParamsStateDto>(this.url('/api/decision/params'))); }
+  saveDecisionParams(body: { global?: DecisionParamDto[]; scenarioKey?: string; scenarioParams?: DecisionParamDto[]; removeScenarioOverride?: boolean }) {
+    return firstValueFrom(this.http.put<DecisionParamsStateDto>(this.url('/api/decision/params'), body));
+  }
+  resetDecisionParams(scenarioKey?: string) {
+    return firstValueFrom(this.http.post<DecisionParamsStateDto>(this.url('/api/decision/params/reset'), { scenarioKey }));
+  }
+  previewDecisionParams(body: { scenarioCode?: string; scenarioKey?: string; slug?: string; payload?: string; response?: string; modelName?: string; thinking?: string; tools?: string }) {
+    return firstValueFrom(this.http.post<DecisionParamsPreviewDto>(this.url('/api/decision/preview'), body));
+  }
 
   // openrouter keys (DPAPI) + model search + usage
   keys() { return firstValueFrom(this.http.get<KeyInfo[]>(this.url('/api/keys'))); }

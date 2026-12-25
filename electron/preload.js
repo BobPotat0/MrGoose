@@ -29,6 +29,17 @@ contextBridge.exposeInMainWorld('mrgoose', {
     setup: (kind) => ipcRenderer.invoke('mrgoose:claude:setup', { kind }),
     onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:claude:event', listener); return () => ipcRenderer.removeListener('mrgoose:claude:event', listener); },
   },
+  // Chat through the operator's own OpenCode install and login. Same rail as Claude Code: OpenCode only
+  // gets Mr Goose's MCP tools, and the prompt travels over stdin in main.
+  opencode: {
+    status: () => ipcRenderer.invoke('mrgoose:opencode:status'),
+    models: (options) => ipcRenderer.invoke('mrgoose:opencode:models', { refresh: options?.refresh === true }),
+    send: (request) => ipcRenderer.invoke('mrgoose:opencode:send', request),
+    cancel: (requestId) => ipcRenderer.invoke('mrgoose:opencode:cancel', { requestId }),
+    locate: () => ipcRenderer.invoke('mrgoose:opencode:locate'),
+    setup: (kind) => ipcRenderer.invoke('mrgoose:opencode:setup', { kind }),
+    onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:opencode:event', listener); return () => ipcRenderer.removeListener('mrgoose:opencode:event', listener); },
+  },
   // "Delete X?" cards: an agent's tool that removes data waits for the operator's answer
   confirm: {
     onAsk: (callback) => { const listener = (_event, card) => callback(card); ipcRenderer.on('mrgoose:confirm:ask', listener); return () => ipcRenderer.removeListener('mrgoose:confirm:ask', listener); },
@@ -42,6 +53,23 @@ contextBridge.exposeInMainWorld('mrgoose', {
   // Open a Source-library link in its own standalone browser window (never embedded, never the arena).
   openUrl: (url) => ipcRenderer.invoke('mrgoose:open-url', { url }),
 
+  // A reply captured after the operator pressed Submit/Send in the Arena browser (observer only).
+  // Buffered while no page is listening so a reply is never lost if the operator is on another tab/page.
+  arena: (() => {
+    const subscribers = new Set();
+    const pending = [];
+    ipcRenderer.on('mrgoose:arena:response', (_event, value) => {
+      if (!subscribers.size) { pending.push(value); if (pending.length > 10) pending.shift(); return; }
+      for (const cb of subscribers) { try { cb(value); } catch { /* listener error must not break others */ } }
+    });
+    return {
+      onResponse: (callback) => {
+        subscribers.add(callback);
+        if (pending.length) { const queued = pending.splice(0); for (const value of queued) { try { callback(value); } catch { /* ignore */ } } }
+        return () => subscribers.delete(callback);
+      },
+    };
+  })(),
   // embedded arena tabs (native WebContentsView, managed in main)
   tabs: {
     create: (url) => ipcRenderer.invoke('mrgoose:tabs:create', { url }),

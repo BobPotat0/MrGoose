@@ -643,6 +643,51 @@ public static class ApiEndpoints
         app.MapPut("/api/knowledge/{id:int}", async (int id, KnowledgeNote n, MrGooseDb db) => { var e = await db.KnowledgeNotes.FindAsync(id); if (e is null) return Results.NotFound(); e.Title = n.Title; e.Content = n.Content; await db.SaveChangesAsync(); return Results.Ok(e); });
         app.MapDelete("/api/knowledge/{id:int}", async (int id, MrGooseDb db) => { var e = await db.KnowledgeNotes.FindAsync(id); if (e is null) return Results.NotFound(); db.KnowledgeNotes.Remove(e); await db.SaveChangesAsync(); return Results.Ok(); });
 
+        // ---- Decision model (response loop): provider + model + local encrypted key ----
+        app.MapGet("/api/decision/config", async (MrGooseDb db) => Results.Ok(await DecisionService.ConfigAsync(db)));
+        app.MapPut("/api/decision/config", async (DecisionConfigUpdateDto dto, MrGooseDb db) =>
+        {
+            async Task Set(string key, string value)
+            {
+                var row = await db.Settings.FindAsync(key);
+                if (string.IsNullOrEmpty(value)) { if (row is not null) db.Settings.Remove(row); }
+                else if (row is null) db.Settings.Add(new AppSetting { Key = key, Value = value });
+                else row.Value = value;
+            }
+            if (dto.Provider is not null)
+            {
+                var provider = dto.Provider.Trim().ToLowerInvariant();
+                if (!DecisionService.Providers.Any(p => p.Id == provider)) return Results.BadRequest(new { code = "BAD_PROVIDER", message = "Unknown decision provider." });
+                await Set("decision.provider", provider);
+            }
+            if (dto.Model is not null) await Set("decision.model", dto.Model.Trim());
+            if (dto.BaseUrl is not null)
+            {
+                var url = dto.BaseUrl.Trim().TrimEnd('/');
+                if (url.Length > 0 && !(Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)))
+                    return Results.BadRequest(new { code = "BAD_BASE_URL", message = "Base URL must be an http(s) address." });
+                await Set("decision.baseUrl", url);
+            }
+            if (dto.ClearKey == true) await Set("decision.key", "");
+            else if (!string.IsNullOrWhiteSpace(dto.ApiKey))
+            {
+                var protectedKey = Services.KeyStore.Protect(dto.ApiKey.Trim());
+                await Set("decision.key", protectedKey);
+            }
+            if (dto.AutoEvaluate is bool auto) await Set("decision.auto", auto ? "1" : "0");
+            await db.SaveChangesAsync();
+            return Results.Ok(await DecisionService.ConfigAsync(db));
+        });
+        app.MapPost("/api/decision/evaluate", async (DecisionService.EvalRequest dto, DecisionService decision, MrGooseDb db) =>
+            Results.Ok(await decision.EvaluateAsync(db, dto)));
+        app.MapGet("/api/decision/params", async (MrGooseDb db) => Results.Ok(await DecisionService.ParamsStateAsync(db)));
+        app.MapPut("/api/decision/params", async (DecisionParamsSaveDto dto, MrGooseDb db) =>
+            Results.Ok(await DecisionService.SaveParamsAsync(db, dto)));
+        app.MapPost("/api/decision/params/reset", async (DecisionParamsResetDto dto, MrGooseDb db) =>
+            Results.Ok(await DecisionService.ResetParamsAsync(db, dto.ScenarioKey)));
+        app.MapPost("/api/decision/preview", async (DecisionService.ParamsPreviewRequest dto, MrGooseDb db) =>
+            Results.Ok(await DecisionService.PreviewAsync(db, dto)));
+
         // ---- Settings (openrouter key masked on read) ----
         app.MapGet("/api/settings", async (MrGooseDb db) =>
         {
@@ -758,6 +803,7 @@ public static class ApiEndpoints
     public record StateDto(string Slug, string Model, string ScenarioCode, string Verdict, string? Dossier);
     public record ModelWaveDto(string Wave);
     public record SettingDto(string Key, string Value);
+    public record DecisionConfigUpdateDto(string? Provider, string? Model, string? BaseUrl, string? ApiKey, bool? ClearKey, bool? AutoEvaluate);
     public record KeyDto(string Name, string Value, string? BaseUrl = null);
     public record DossierMetaDto(string Model, string Scenario, string? Scaffold, string? ToolNamespace, bool? Browser, string? Slug = null);
     public record DossierTemplateDto(string Model, string Scenario, string Template, string? Slug = null);

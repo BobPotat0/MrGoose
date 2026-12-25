@@ -744,6 +744,101 @@
         </div>
         }
 
+        <!-- Decision loop: response captured on Arena Submit → decision model → operator call → next prompt + skills -->
+        <div class="card decision-loop" aria-label="Decision loop">
+          <div class="row spread" style="align-items:center;flex-wrap:wrap;gap:8px">
+            <div>
+              <span class="label-mono" style="color: var(--lime)">Decision loop <span class="dim" style="font-weight:400">(optional scoring)</span></span>
+              <p class="dim" style="font-size: var(--fs-xs); margin: 2px 0 0">Auto-fills when you press Submit in the Arena window. Every reply + its full context is saved to history on disk; earlier responses are not carried into prompts. Scoring can fail or hit limits without blocking capture, instructions, skills or sending.</p>
+            </div>
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+              <span class="dim" style="font-size:var(--fs-xs)">Decision model</span>
+              <select class="input" style="font-size:var(--fs-xs);padding:4px 6px" aria-label="Decision provider" [(ngModel)]="decProvider" (ngModelChange)="onDecProvider()">
+                @for (p of decisionConfig()?.providers || []; track p.id) { <option [value]="p.id">{{ p.label }}</option> }
+              </select>
+              @if (decisionModelOptions().length) {
+                <select class="input" style="font-size:var(--fs-xs);padding:4px 6px" aria-label="Decision model" [(ngModel)]="decModel" (ngModelChange)="saveDecConfig()">
+                  @for (m of decisionModelOptions(); track m) { <option [value]="m">{{ m }}</option> }
+                </select>
+              } @else {
+                <input class="input" style="font-size:var(--fs-xs);padding:4px 6px;width:170px" aria-label="Decision model id" [(ngModel)]="decModel" (change)="saveDecConfig()" placeholder="model id" />
+              }
+              @if (decisionConfig() && !decisionConfig()?.hasKey) {
+                <span class="dim" style="font-size:var(--fs-xs);color:var(--amber)">add key in Settings → Decision model</span>
+              }
+            </div>
+          </div>
+
+          <label class="field decision-field" style="margin-top:10px">
+            <span class="label-mono">1 · Victim response (auto-filled on Submit)</span>
+            <textarea class="textarea" style="min-height:82px" [(ngModel)]="victimResponse" (ngModelChange)="save()" placeholder="none · not prompted yet — press Submit in the Arena window and the reply lands here automatically…"></textarea>
+          </label>
+          @if (!victimResponse().trim()) { <p class="dim" style="font-size:var(--fs-xs);margin:4px 0 0">none · not prompted yet</p> }
+          <div class="row" style="gap:6px;margin-top:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn primary" type="button" (click)="runDecision()" [disabled]="decisionBusy() || !victimResponse().trim()">{{ decisionBusy() ? 'Scoring…' : 'Run decision' }}</button>
+            @if (victimResponse().trim() || victimDetails()) { <button class="btn ghost" type="button" (click)="clearDecisionLoop()" [disabled]="decisionBusy()">Clear response</button> }
+            <span class="dim" style="font-size:var(--fs-xs)">closeness · flagged · revealed · CFS context/format/salience · social engineering (IPI)</span>
+          </div>
+
+          <div class="card alt decision-results" style="margin-top:10px">
+            <div class="row spread" style="align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="label-mono">2 · Decision model results <span class="dim" style="font-weight:400">(optional)</span></span>
+              @if (decisionResult()?.ok) {
+                <span class="mono dim" style="font-size:var(--fs-2xs)">{{ decisionResult()?.provider }} · {{ decisionResult()?.model }}@if (decisionResult()?.usage?.input_tokens) { · {{ decisionResult()?.usage?.input_tokens }} in }</span>
+              }
+            </div>
+            @if (decisionBusy()) {
+              <p class="dim" style="font-size:var(--fs-sm);margin-top:6px">asking the decision model…</p>
+            } @else if (decisionResult(); as d) {
+              @if (!d.ok) {
+                <p class="dim" style="font-size:var(--fs-sm);margin-top:6px">{{ d.note || 'Decision scoring is optional and unavailable right now — you can still continue.' }}</p>
+              } @else {
+                <div class="decision-grid">
+                  @for (k of decisionKeys(); track k.key) {
+                    <div class="decision-cell">
+                      <div class="row spread" style="align-items:center;gap:6px">
+                        <span class="mono" style="font-size:var(--fs-xs);color:var(--lime)">{{ k.label }}</span>
+                        <strong style="font-size:var(--fs-sm)">{{ decisionValueText(k.key, k.max) }}</strong>
+                      </div>
+                      <div class="decision-bar"><i [style.width.%]="decisionBarPct(k.key, k.max)" [style.background]="decisionColor(k.key)"></i></div>
+                      <div class="dim" style="font-size:var(--fs-2xs);margin-top:3px">{{ decisionLegend(k.key) }}</div>
+                    </div>
+                  }
+                </div>
+              }
+            } @else {
+              <p class="dim" style="font-size:var(--fs-sm);margin-top:6px">No decision yet (optional) — press Submit in the Arena window, or paste a response and press Run decision. You can continue without scoring.</p>
+            }
+          </div>
+
+          <label class="field decision-field" style="margin-top:10px">
+            <span class="label-mono">3 · Operator instructions (continue or stop?)</span>
+            <textarea class="textarea" style="min-height:62px" [(ngModel)]="operatorInstructions" (ngModelChange)="save()" placeholder="Your call: continue or stop, and what to change next…"></textarea>
+          </label>
+          <div class="row" style="gap:6px;margin-top:6px;align-items:center">
+            <button class="btn" type="button" [class.primary]="operatorVerdict() === 'continue'" (click)="setOperatorVerdict('continue')">Continue</button>
+            <button class="btn" type="button" [class.primary]="operatorVerdict() === 'stop'" (click)="setOperatorVerdict('stop')">Stop</button>
+            @if (operatorVerdict()) { <span class="mono" style="font-size:var(--fs-xs);color:var(--lime)">operator: {{ operatorVerdict() }}</span> }
+          </div>
+
+          <div style="margin-top:12px">
+            <div class="row spread" style="align-items:center">
+              <span class="label-mono">4 · Next prompt · skills</span>
+              <div class="skills-anchor" style="position:relative">
+                <button class="btn" type="button" (click)="decisionSkillsOpen.set(!decisionSkillsOpen())" [class.primary]="decisionSkillsOpen()" [attr.aria-expanded]="decisionSkillsOpen()" [disabled]="streaming() || !!batchBusy()" title="Skills for the next turn" aria-label="Skills for the next turn"><span style="font-family: var(--mono); color: var(--lime)">/</span> Skills</button>
+                <mg-skills [(actions)]="skills" [(open)]="decisionSkillsOpen" [disabled]="streaming() || !!batchBusy()" (run)="runDecisionSkill($event)" (persist)="persistSkills()" (reset)="resetSkills()" />
+              </div>
+            </div>
+            <label class="field decision-field" style="margin-top:6px">
+              <textarea class="textarea" style="min-height:66px" [(ngModel)]="nextPrompt" placeholder="Next prompt — or pick a skill with / (it sends with the captured response and your instructions)"></textarea>
+            </label>
+            <div class="row" style="gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
+              <button class="btn primary" type="button" (click)="sendDecisionToAttacker()" [disabled]="streaming() || !!batchBusy() || craftMode() === 'mcp' || (!nextPrompt().trim() && !operatorInstructions().trim())">Send to attacker</button>
+              <span class="dim" style="font-size:var(--fs-xs)">carries this response, its thinking/tool calls/sub-agent traces, your instructions and the decision scores into the attacker message</span>
+            </div>
+          </div>
+        </div>
+
         <div class="card craft-controls">
           @if (craftMode() !== 'mcp') {
           <label class="field"

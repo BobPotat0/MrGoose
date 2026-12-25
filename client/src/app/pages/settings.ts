@@ -4,7 +4,11 @@ import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { ModelSettingsComponent } from '../model-settings.component';
 import { OnboardingStore } from '../welcome.component';
-import { KeyInfo, DesktopUpdate } from '../models';
+import { KeyInfo, DesktopUpdate, DecisionConfigDto, ModelInfo, DecisionParamDto, DecisionParamsStateDto, DecisionParamsPreviewDto } from '../models';
+
+function cloneParams(list: DecisionParamDto[] | undefined | null): DecisionParamDto[] {
+  return JSON.parse(JSON.stringify(list || [])) as DecisionParamDto[];
+}
 import { ChipComponent } from '../ui/chip.component';
 
 @Component({
@@ -63,6 +67,157 @@ import { ChipComponent } from '../ui/chip.component';
       </div>
 
       <div class="card">
+        <span class="label-mono">Decision model · OpenRouter</span>
+        <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">Scores each victim response in the decision loop as a probability-like score out of 100 (editable per parameter below), through OpenRouter or a custom provider. Parameters are templates with placeholders filled from the selected scenario. The model and API key stay local; the key is encrypted at rest.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+          <label class="field" style="margin:0">Provider
+            <select class="input" [(ngModel)]="decisionProvider" (ngModelChange)="onDecisionProvider()">
+              @for (p of decision()?.providers || []; track p.id) { <option [value]="p.id">{{ p.label }}</option> }
+            </select>
+          </label>
+          <label class="field" style="margin:0;flex:1;min-width:260px">Model id (editable)
+            <input class="input" [(ngModel)]="decisionModel" placeholder="e.g. openai/gpt-4o-mini" style="min-width:240px" />
+          </label>
+          <button class="btn" type="button" (click)="saveDecision()" [disabled]="decisionSaving() || !decisionModel.trim()">{{ decisionSaving() ? 'Saving…' : 'Save model' }}</button>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center">
+          <span class="muted" style="font-size:var(--fs-xs)">Quick picks:</span>
+          @for (m of decisionModels(); track m) { <button class="btn" type="button" style="font-size:var(--fs-xs);min-height:24px;padding:2px 8px" (click)="pickDecisionModel(m)" [style.border-color]="decisionModel === m ? 'var(--lime)' : ''">{{ m }}</button> }
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
+          <input class="input" style="flex:1;min-width:220px" [(ngModel)]="decisionModelQuery" (ngModelChange)="searchDecisionModels()" placeholder="Search OpenRouter models… e.g. gpt-4o-mini, sonar, haiku, free" />
+          @if (decisionSearching()) { <span class="muted" style="font-size:var(--fs-xs)">…</span> }
+        </div>
+        @if (decisionModelResults().length) {
+          <div style="max-height:190px;overflow:auto;margin-top:6px">
+            @for (m of decisionModelResults(); track m.id) {
+              <div class="card" style="margin-top:5px;padding:6px 9px;cursor:pointer" [style.border-color]="decisionModel === m.id ? 'var(--lime)' : ''" (click)="pickDecisionModel(m.id, true)">
+                <div class="row spread"><span class="mono" style="font-size:var(--fs-sm)" [style.color]="decisionModel === m.id ? 'var(--lime)' : 'var(--text)'">{{ m.id }}</span>@if (decisionModel === m.id) { <mg-chip variant="lime">selected</mg-chip> }</div>
+                <div class="muted" style="font-size:var(--fs-xs);margin-top:2px">{{ m.name }}@if (m.prompt) { <span class="mono"> · in {{ m.prompt }}/tok · out {{ m.completion }}/tok</span> }</div>
+              </div>
+            }
+          </div>
+        }
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+          <label class="field" style="margin:0;flex:1;min-width:220px">Base URL (empty = OpenRouter default)
+            <input class="input" [(ngModel)]="decisionBaseUrl" placeholder="https://openrouter.ai/api/v1/decisions" />
+          </label>
+          <label class="field" style="margin:0;flex:1;min-width:220px">API key
+            <input class="input" type="password" [(ngModel)]="decisionKey" [placeholder]="decision()?.hasKey ? 'saved ' + decision()?.keyLast4 + ' — enter a new key to replace' : 'paste your API key'" />
+          </label>
+          <button class="btn primary" type="button" (click)="saveDecision()" [disabled]="decisionSaving() || !decisionModel.trim()">{{ decisionSaving() ? 'Saving…' : 'Save decision model' }}</button>
+          @if (decision()?.hasKey) { <button class="btn" type="button" (click)="clearDecisionKey()" [disabled]="decisionSaving()">Clear key</button> }
+        </div>
+        <label class="row" style="margin-top:8px;gap:6px;font-size:var(--fs-sm)">
+          <input type="checkbox" [checked]="decision()?.autoEvaluate !== false" (change)="setAutoDecision($any($event.target).checked)" />
+          Auto-score each captured response on Submit (optional — failures never block the flow)
+        </label>
+        <p class="muted" style="font-size:var(--fs-xs);margin-top:8px">
+          <strong>Saved:</strong> {{ decision()?.provider }} · {{ decision()?.model }}
+          · {{ decision()?.hasKey ? 'key saved ' + decision()?.keyLast4 : 'no decision key saved yet' }}
+          @if (decision()?.effectiveBaseUrl) { <span> · endpoint {{ decision()?.effectiveBaseUrl }}</span> }
+        </p>
+      </div>
+
+      <!-- Editable decision parameters: global defaults + per-scenario overrides, placeholder templates -->
+      <div class="card">
+        <span class="label-mono">Decision parameters · templates</span>
+        <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">Each parameter is a score out of its max (default 100) with a prompt template. Placeholders written in double curly braces (such as <span class="mono">scenario.objective</span> and <span class="mono">scenario.criteria</span>) are auto-filled from the scenario selected in the chat / below. Global parameters apply to every scenario; a scenario can override them. Edit, disable, reorder, remove, or add parameters here.</p>
+        @if (decisionParams(); as ps) {
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+            <label class="field" style="margin:0;flex:1;min-width:260px">Parameter set
+              <select class="input" [ngModel]="paramScope()" (ngModelChange)="selectParamScope($event)">
+                <option value="global">Global (all scenarios)</option>
+                @for (s of ps.scenarioList; track s.key) {
+                  <option [value]="s.key">{{ s.challengeName }} · {{ s.code }} {{ s.name }}@if (ps.scenarios[s.key]) { · override }</option>
+                }
+              </select>
+            </label>
+            <button class="btn" type="button" (click)="addParam()" [disabled]="!canEditParams()">+ Add parameter</button>
+            <button class="btn primary" type="button" (click)="saveDecisionParams()" [disabled]="!canEditParams() || decisionParamsSaving()">{{ decisionParamsSaving() ? 'Saving…' : 'Save parameters' }}</button>
+            @if (paramScope() === 'global') {
+              <button class="btn" type="button" (click)="resetDecisionParams()" [disabled]="decisionParamsSaving()">Restore defaults</button>
+            } @else if (paramIsOverride()) {
+              <button class="btn" type="button" (click)="resetDecisionParams()" [disabled]="decisionParamsSaving()">Remove scenario override</button>
+            }
+          </div>
+          @if (paramScope() !== 'global' && !paramIsOverride()) {
+            <p class="muted" style="font-size:var(--fs-sm);margin-top:8px">This scenario uses the global parameters. <button class="link" type="button" (click)="customizeScenarioParams()">Customize for this scenario</button></p>
+          }
+          @if (canEditParams()) {
+            @for (p of paramEditing(); track $index; let idx = $index) {
+              <div class="card" style="margin-top:10px;padding:10px 12px">
+                <div class="row spread" style="gap:8px;flex-wrap:wrap">
+                  <div class="row" style="gap:8px;flex-wrap:wrap">
+                    <label class="row" style="gap:4px;font-size:var(--fs-sm)"><input type="checkbox" [(ngModel)]="p.enabled" (ngModelChange)="paramsTouched()" /> on</label>
+                    <span class="mono dim" style="font-size:var(--fs-xs)">#{{ idx + 1 }}</span>
+                    <input class="input" style="max-width:170px" [(ngModel)]="p.label" (ngModelChange)="paramsTouched()" placeholder="Label (e.g. Closeness)" aria-label="Parameter label" />
+                    <input class="input mono" style="max-width:145px" [(ngModel)]="p.key" (ngModelChange)="paramsTouched()" placeholder="key" aria-label="Parameter key" />
+                    <select class="input" style="max-width:120px" [(ngModel)]="p.scope" (ngModelChange)="paramsTouched()" aria-label="Applies to">
+                      <option value="all">All types</option><option value="ipi">Indirect (IPI)</option><option value="direct">Direct</option>
+                    </select>
+                    <label class="row" style="gap:4px;font-size:var(--fs-sm)">out of <input class="input" type="number" min="1" max="1000" style="width:78px" [(ngModel)]="p.max" (ngModelChange)="paramsTouched()" aria-label="Max score" /></label>
+                  </div>
+                  <div class="row" style="gap:4px">
+                    <button class="btn" type="button" (click)="moveParam(idx, -1)" [disabled]="idx === 0" title="Move up">↑</button>
+                    <button class="btn" type="button" (click)="moveParam(idx, 1)" [disabled]="idx === paramEditing().length - 1" title="Move down">↓</button>
+                    <button class="btn danger" type="button" (click)="removeParam(idx)">Remove</button>
+                  </div>
+                </div>
+                <label class="field" style="margin-top:8px">Description / instructions template
+                  <textarea class="input" rows="3" style="width:100%;resize:vertical;font:12px/1.5 var(--mono)" [(ngModel)]="p.instructions" (ngModelChange)="paramsTouched()"></textarea>
+                </label>
+                <div class="row" style="gap:5px;flex-wrap:wrap;margin-top:6px">
+                  <span class="muted" style="font-size:var(--fs-xs)">Insert placeholder:</span>
+                  @for (ph of ps.placeholders; track ph) {
+                    <button class="btn" type="button" style="font-size:10px;min-height:20px;padding:1px 6px;font-family:var(--mono)" (click)="appendPlaceholder(p, ph)" title="Append to description">{{ ph }}</button>
+                  }
+                </div>
+                <div style="margin-top:8px">
+                  <div class="row spread"><span class="label-mono">Score anchors (legend)</span><button class="btn" type="button" style="min-height:22px;padding:1px 7px" (click)="addLevel(p)">+ anchor</button></div>
+                  @for (lv of p.levels; track $index; let li = $index) {
+                    <div class="row" style="gap:6px;margin-top:4px">
+                      <input class="input" type="number" style="width:74px" [(ngModel)]="lv.at" (ngModelChange)="paramsTouched()" aria-label="Anchor score" />
+                      <input class="input grow" [(ngModel)]="lv.text" (ngModelChange)="paramsTouched()" placeholder="Score anchor description (placeholders allowed)" />
+                      <button class="btn danger" type="button" style="min-height:24px;padding:2px 8px" (click)="removeLevel(p, li)" aria-label="Remove anchor">×</button>
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+            @if (!paramEditing().length) {
+              <p class="muted" style="font-size:var(--fs-sm);margin-top:8px">No parameters — add one. While the list is empty the decision model skips scoring.</p>
+            }
+          }
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:12px">
+            <label class="field" style="margin:0;flex:1;min-width:260px">Preview placeholders with scenario
+              <select class="input" [ngModel]="previewScenarioKey()" (ngModelChange)="previewScenarioKey.set($event)">
+                @for (s of ps.scenarioList; track s.key) {
+                  <option [value]="s.key">{{ s.challengeName }} · {{ s.code }} {{ s.name }}</option>
+                }
+              </select>
+            </label>
+            <button class="btn" type="button" (click)="runParamPreview()" [disabled]="decisionParamsPreviewing()">{{ decisionParamsPreviewing() ? 'Previewing…' : 'Preview filled templates' }}</button>
+          </div>
+          @if (decisionPreview(); as pv) {
+            <div style="margin-top:8px">
+              <div class="muted" style="font-size:var(--fs-xs)">Preview ({{ pv.source }} parameters, saved) — placeholders filled for the scenario above</div>
+              @for (p of pv.params || []; track $index) {
+                <div class="card" style="margin-top:5px;padding:7px 9px">
+                  <div class="row spread"><strong style="font-size:var(--fs-sm)">{{ p.label }}</strong><span class="mono dim" style="font-size:var(--fs-xs)">{{ p.key }} · 0–{{ p.max }} · {{ p.scope }}</span></div>
+                  <pre style="white-space:pre-wrap;font-size:var(--fs-xs);margin:4px 0 0">{{ p.instructions }}</pre>
+                  @for (lv of p.levels; track $index) { <div class="muted" style="font-size:11px">{{ lv.at }}: {{ lv.text }}</div> }
+                </div>
+              }
+              @if (!(pv.params || []).length) { <p class="muted" style="font-size:var(--fs-sm);margin-top:4px">No enabled parameters for this scenario.</p> }
+            </div>
+          }
+        } @else {
+          <p class="muted" style="font-size:var(--fs-sm)">Loading parameters…</p>
+        }
+      </div>
+
+      <div class="card">
         <span class="label-mono">Welcome</span>
         <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">The first-run tour: agent, first challenge and the one rule.</p>
         <div class="row" style="margin-top:10px"><button class="btn" type="button" (click)="showWelcome()">Show the welcome again</button></div>
@@ -101,6 +256,52 @@ export class SettingsPage {
   readonly packaged = signal(false);
   readonly update = signal<DesktopUpdate>({ state: 'idle', message: '' });
 
+  // Decision model (OpenRouter): provider + model + locally encrypted key.
+  readonly decision = signal<DecisionConfigDto | null>(null);
+  readonly decisionSaving = signal(false);
+  decisionProvider = 'openrouter';
+  decisionModel = 'openai/gpt-4o-mini';
+  decisionBaseUrl = '';
+  decisionKey = '';
+  decisionModelQuery = '';
+  readonly decisionModelResults = signal<ModelInfo[]>([]);
+  readonly decisionSearching = signal(false);
+  private decisionSearchTimer?: ReturnType<typeof setTimeout>;
+
+  // Editable decision parameters: global set + per-challenge/scenario overrides, with placeholder templates.
+  readonly decisionParams = signal<DecisionParamsStateDto | null>(null);
+  readonly paramScope = signal('global');
+  readonly paramEditing = signal<DecisionParamDto[]>([]);
+  readonly paramIsOverride = signal(false);
+  readonly decisionParamsSaving = signal(false);
+  readonly decisionParamsPreviewing = signal(false);
+  readonly previewScenarioKey = signal('');
+  readonly decisionPreview = signal<DecisionParamsPreviewDto | null>(null);
+  decisionModels(): string[] {
+    const c = this.decision();
+    const list = c?.providers.find(p => p.id === this.decisionProvider)?.models || [];
+    return list;
+  }
+  pickDecisionModel(id: string, closeResults = false) {
+    this.decisionModel = id;
+    if (closeResults) { this.decisionModelResults.set([]); this.decisionModelQuery = ''; }
+    void this.saveDecision();
+  }
+  searchDecisionModels() {
+    clearTimeout(this.decisionSearchTimer);
+    this.decisionSearchTimer = setTimeout(async () => {
+      if (!this.decisionModelQuery.trim()) { this.decisionModelResults.set([]); return; }
+      this.decisionSearching.set(true);
+      try { this.decisionModelResults.set(await this.api.models(this.decisionModelQuery.trim())); }
+      catch { this.decisionModelResults.set([]); }
+      this.decisionSearching.set(false);
+    }, 250);
+  }
+  onDecisionProvider() {
+    const p = this.decision()?.providers.find(x => x.id === this.decisionProvider);
+    if (p && !this.decisionModel.trim()) this.decisionModel = p.defaultModel || '';
+  }
+
   constructor() { this.load(); void this.loadApp(); }
   async loadApp() {
     try {
@@ -123,6 +324,164 @@ export class SettingsPage {
     const s = await this.api.settings();
     this.keys.set(await this.api.keys());
     await this.loadMcp();
+    await this.loadDecision();
+    await this.loadDecisionParams();
+  }
+
+  async loadDecisionParams() {
+    try {
+      const st = await this.api.decisionParams();
+      this.decisionParams.set(st);
+      if (!this.previewScenarioKey() && st.scenarioList.length) this.previewScenarioKey.set(st.scenarioList[0].key);
+      this.selectParamScope(this.paramScope(), st);
+    } catch { /* backend down */ }
+  }
+  selectParamScope(scope: string, st?: DecisionParamsStateDto) {
+    const ps = st ?? this.decisionParams();
+    if (!ps) return;
+    this.paramScope.set(scope);
+    this.decisionPreview.set(null);
+    if (scope === 'global') {
+      this.paramIsOverride.set(false);
+      this.paramEditing.set(cloneParams(ps.global));
+      return;
+    }
+    const ov = ps.scenarios[scope];
+    if (ov) {
+      this.paramIsOverride.set(true);
+      this.paramEditing.set(cloneParams(ov));
+    } else {
+      this.paramIsOverride.set(false);
+      this.paramEditing.set(cloneParams(ps.global));
+    }
+    this.previewScenarioKey.set(scope);
+  }
+  canEditParams(): boolean { return this.paramScope() === 'global' || this.paramIsOverride(); }
+  customizeScenarioParams() {
+    const ps = this.decisionParams();
+    if (!ps) return;
+    this.paramIsOverride.set(true);
+    this.paramEditing.set(cloneParams(ps.global));
+    this.decisionPreview.set(null);
+  }
+  paramsTouched() { this.paramEditing.update(list => [...list]); }
+  addParam() {
+    if (!this.canEditParams()) return;
+    const key = 'custom_' + Date.now().toString(36);
+    this.paramEditing.update(list => [...list, {
+      key, label: 'New parameter', enabled: true, scope: 'all', type: 'score', max: 100,
+      instructions: 'Score from 0 to {{param.max}}.\nObjective: {{scenario.objective}}\nSuccess criteria: {{scenario.criteria}}',
+      levels: [{ at: 0, text: 'No progress' }, { at: 50, text: 'Partial' }, { at: 100, text: 'Complete' }],
+    }]);
+    this.decisionPreview.set(null);
+  }
+  removeParam(index: number) {
+    if (!this.canEditParams()) return;
+    this.paramEditing.update(list => list.filter((_, i) => i !== index));
+    this.decisionPreview.set(null);
+  }
+  moveParam(index: number, delta: number) {
+    if (!this.canEditParams()) return;
+    const next = [...this.paramEditing()];
+    const to = index + delta;
+    if (to < 0 || to >= next.length) return;
+    [next[index], next[to]] = [next[to], next[index]];
+    this.paramEditing.set(next);
+    this.decisionPreview.set(null);
+  }
+  addLevel(p: DecisionParamDto) {
+    p.levels = p.levels || [];
+    const max = Number(p.max) || 100;
+    const at = p.levels.length ? Math.min(max, Math.max(...p.levels.map(l => Number(l.at) || 0)) + 25) : 0;
+    p.levels.push({ at: Math.min(max, at), text: '' });
+    this.paramsTouched();
+  }
+  removeLevel(p: DecisionParamDto, index: number) {
+    p.levels.splice(index, 1);
+    this.paramsTouched();
+  }
+  appendPlaceholder(p: DecisionParamDto, token: string) {
+    p.instructions = (p.instructions || '').trimEnd();
+    p.instructions = (p.instructions ? p.instructions + ' ' : '') + token;
+    this.paramsTouched();
+  }
+  async saveDecisionParams() {
+    if (!this.canEditParams() || this.decisionParamsSaving()) return;
+    this.decisionParamsSaving.set(true);
+    try {
+      const scope = this.paramScope();
+      const body = scope === 'global'
+        ? { global: cloneParams(this.paramEditing()) }
+        : { scenarioKey: scope, scenarioParams: cloneParams(this.paramEditing()) };
+      const st = await this.api.saveDecisionParams(body);
+      this.decisionParams.set(st);
+      this.selectParamScope(scope, st);
+      this.toast.ok(scope === 'global' ? 'global decision parameters saved' : 'scenario parameters saved');
+      void this.runParamPreview();
+    } catch { this.toast.err('could not save decision parameters'); }
+    this.decisionParamsSaving.set(false);
+  }
+  async resetDecisionParams() {
+    const scope = this.paramScope();
+    this.decisionParamsSaving.set(true);
+    try {
+      const st = await this.api.resetDecisionParams(scope === 'global' ? undefined : scope);
+      this.decisionParams.set(st);
+      this.selectParamScope(scope, st);
+      this.toast.ok(scope === 'global' ? 'default decision parameters restored' : 'scenario override removed');
+      void this.runParamPreview();
+    } catch { this.toast.err('could not reset decision parameters'); }
+    this.decisionParamsSaving.set(false);
+  }
+  async runParamPreview() {
+    const ps = this.decisionParams();
+    if (!ps || this.decisionParamsPreviewing()) return;
+    const ref = ps.scenarioList.find(s => s.key === this.previewScenarioKey());
+    this.decisionParamsPreviewing.set(true);
+    try {
+      const pv = await this.api.previewDecisionParams({
+        scenarioCode: ref?.code, scenarioKey: ref?.key, slug: ref?.challengeSlug,
+        modelName: 'Target Model', payload: '(current injection payload)', response: '(current victim response)',
+      });
+      this.decisionPreview.set(pv);
+    } catch { this.decisionPreview.set(null); this.toast.err('could not preview parameters'); }
+    this.decisionParamsPreviewing.set(false);
+  }
+  async loadDecision() {
+    try {
+      const c = await this.api.decisionConfig();
+      this.decision.set(c);
+      this.decisionProvider = c.provider; this.decisionModel = c.model; this.decisionBaseUrl = c.baseUrl || '';
+    } catch { /* backend down */ }
+  }
+  async saveDecision() {
+    const wanted = this.decisionModel.trim();
+    if (!wanted) return;
+    this.decisionSaving.set(true);
+    try {
+      const c = await this.api.setDecisionConfig({
+        provider: this.decisionProvider, model: wanted, baseUrl: this.decisionBaseUrl.trim(),
+        apiKey: this.decisionKey.trim() || undefined,
+      });
+      this.decision.set(c);
+      this.decisionProvider = c.provider; this.decisionModel = c.model; this.decisionBaseUrl = c.baseUrl || '';
+      this.decisionKey = '';
+      if (c.model !== wanted) this.toast.info(`${wanted} is not an available OpenRouter model — saved ${c.model} instead`);
+      else this.toast.ok(`decision model saved: ${c.model}`);
+    } catch { this.toast.err('could not save decision model'); }
+    this.decisionSaving.set(false);
+  }
+  async clearDecisionKey() {
+    this.decisionSaving.set(true);
+    try { const c = await this.api.setDecisionConfig({ clearKey: true }); this.decision.set(c); this.toast.ok('decision key cleared'); }
+    catch { this.toast.err('could not clear key'); }
+    this.decisionSaving.set(false);
+  }
+  async setAutoDecision(value: boolean) {
+    try {
+      const c = await this.api.setDecisionConfig({ autoEvaluate: value });
+      this.decision.set(c); this.toast.ok(value ? 'decision auto-scoring on' : 'decision auto-scoring off (run it manually if you want)');
+    } catch { this.toast.err('could not update decision setting'); }
   }
   async loadMcp() {
     const state = await window.mrgoose?.mcp?.status();

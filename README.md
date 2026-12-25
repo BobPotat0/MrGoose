@@ -8,7 +8,7 @@
   <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
 </p>
 
-Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code**, or a model through **API**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
+Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code** or **OpenCode**, or a model through **OpenRouter**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
 
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
@@ -32,6 +32,7 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 - Fills attempts into the Arena from a short `{ title, content }`, picking the site and adding injections as needed.
 - Runs several attempts in parallel, one Arena tab each. An attempt you prepared or edited is never overwritten.
 - Keeps libraries of techniques, prompts and sources, recon per objective, and exportable evidence. Everything stays on your machine.
+- Chats with your own **Claude Code** or **OpenCode** CLI in the desktop app: sign in once, use your existing login, switch between OpenCode's free and paid models from a picker, and continue the same agent session across messages.
 - Never presses Launch or Submit. Pages, payloads and imported files are treated as data, not instructions.
 
 Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
@@ -54,7 +55,7 @@ Everything Mr Goose needs is bundled, so there is nothing else to install. On Wi
 
 On first launch Mr Goose asks for three things:
 
-1. An agent. It looks for Claude Code and can install it or sign you in. An OpenRouter key works too.
+1. An agent. It looks for Claude Code and OpenCode and can install either or sign you in. An OpenRouter key works too.
 2. The link of your first challenge. Its objectives are read in the background.
 3. That you're fine with the one rule: Mr Goose fills, you launch.
 
@@ -75,6 +76,24 @@ The side panel holds the files you upload or the agent writes, and the technique
 </p>
 
 ## More
+
+<details>
+<summary><b>OpenCode mode</b></summary>
+
+Mr Goose can answer the chat through your own [OpenCode](https://opencode.ai) CLI and login, alongside Claude Code, OpenRouter and external MCP clients. Pick **OpenCode** in the chat source switcher or on the welcome screen, choose a model in the composer (free OpenCode models are listed first), and chat. Messages in one Mr Goose chat continue the same OpenCode session; **New chat** starts a fresh one. OpenCode runs with its normal tools, skills and plugins plus the Mr Goose MCP server, which keeps the same fill-only rail: Mr Goose fills, you launch.
+
+The desktop app uses your installed `opencode`; setup can install it, sign you in, or locate an existing binary. It reads your OpenCode login without changing your global OpenCode config. See [OpenCode integration](docs/OPENCODE.md) for the architecture, session handling, files and a rebuild checklist.
+
+</details>
+
+<details>
+<summary><b>Decision loop and automatic mode</b></summary>
+
+The **decision loop** above the chat composer captures the Arena victim reply, its thinking, tool calls and sub-agent traces when you press Submit, optionally scores them with an editable decision model, and attaches the whole capture to your next prompt. **Automatic** mode skips the prompt and sends the captured context straight to the selected agent (API, Claude Code or OpenCode). Scoring is optional and never blocks capture or sending.
+
+See [Decision loop integration](docs/DECISION_LOOP.md) and [Automatic loop integration](docs/AUTOMATIC_LOOP.md). All developer docs are indexed in [docs/README.md](docs/README.md).
+
+</details>
 
 <details>
 <summary><b>Use another MCP client</b></summary>

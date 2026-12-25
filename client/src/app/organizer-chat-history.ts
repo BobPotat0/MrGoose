@@ -19,6 +19,8 @@ export interface AgentConversation {
   running: boolean;
   /** Claude Code conversation this chat continues with `--resume`, when the Claude source was used. */
   claudeSessionId?: string;
+  /** OpenCode conversation this chat continues with `--session`, when the OpenCode source was used. */
+  opencodeSessionId?: string;
   /** Challenge folder the chat sits in; '' = a loose chat outside any challenge. Missing on chats saved before folders. */
   challengeSlug?: string;
 }
@@ -42,6 +44,7 @@ export function readAgentHistory(raw: string | null): AgentHistory | null {
   const session = (s: any) => s && str(s.id) && str(s.title) && str(s.updatedAt) && typeof s.running === 'boolean'
     && (s.titleSource === undefined || ['auto', 'custom'].includes(s.titleSource))
     && (s.claudeSessionId === undefined || str(s.claudeSessionId))
+    && (s.opencodeSessionId === undefined || str(s.opencodeSessionId))
     && (s.challengeSlug === undefined || str(s.challengeSlug))
     && Array.isArray(s.view) && s.view.every(item) && Array.isArray(s.messages)
     && s.messages.every((m: any) => m && ['user', 'assistant'].includes(m.role) && str(m.content));

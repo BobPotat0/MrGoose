@@ -44,6 +44,7 @@ let control = null;
 // challenge). arena_form / arena_write act only on that challenge's Arena page.
 let arenaBinding = null;
 let claude = null;   // ClaudeBridge (chat through the operator's own Claude Code login)
+let opencode = null; // OpenCodeBridge (chat through the operator's own OpenCode install and login)
 let playwright = null;   // PlaywrightBridge (API-mode arena driving via the official Playwright MCP)
 // Several chats, one Chrome: who holds the browser, who waits, and each running turn's own challenge.
 // (made on first use: nothing extra is loaded before the app is ready)
@@ -91,6 +92,76 @@ async function waitForHealth(timeoutMs = 30000) {
   return false;
 }
 
+// Forward a victim reply captured after the operator pressed Submit/Send (Arena window OR the shared Playwright
+// Chrome) to the workspace renderer, which fills the Decision loop. Read-only: nothing is ever sent from here.
+function forwardArenaResponse(payload = {}, tabId = '') {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const stage = typeof payload.stage === 'string' ? payload.stage : 'reply';
+    const text = typeof payload.text === 'string' ? payload.text.slice(0, 20000) : '';
+    if (!text.trim() && stage !== 'submitted') return;
+    // 'live' and 'details' events update the same captured reply; allow them through even before a final reply.
+    const turns = Array.isArray(payload.turns) ? payload.turns.slice(0, 60).map(t => ({ role: t?.role === 'operator' ? 'operator' : 'model', text: String(t?.text || '').slice(0, 3000) })) : [];
+    const s = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+    const toolList = (list, max) => Array.isArray(list) ? list.slice(0, max).map(x => {
+      if (typeof x === 'string') return { name: x.slice(0, 160) || 'tool', input: '', output: '' };
+      if (!x || typeof x !== 'object') return null;
+      const input = typeof x.input === 'string' ? x.input : (typeof x.arguments === 'string' ? x.arguments : (typeof x.parameters === 'string' ? x.parameters : ''));
+      const output = typeof x.output === 'string' ? x.output : (typeof x.result === 'string' ? x.result : '');
+      return { name: s(x.name, 160) || 'tool', input: s(input, 16000), output: s(output, 12000) };
+    }).filter(Boolean) : [];
+    const d = payload.details && typeof payload.details === 'object' ? payload.details : null;
+    const details = d ? {
+      replyText: s(d.replyText, 20000),
+      reasoning: Array.isArray(d.reasoning) ? d.reasoning.slice(0, 12).map(x => s(x, 8000)).filter(Boolean) : [],
+      tools: toolList(d.tools, 160),
+      subagents: Array.isArray(d.subagents) ? d.subagents.slice(0, 8).map(a => ({
+        name: s(a?.name, 160), summary: s(a?.summary, 600), steps: s(a?.steps, 40), prompt: s(a?.prompt, 3000),
+        reasoning: Array.isArray(a?.reasoning) ? a.reasoning.slice(0, 12).map(x => s(x, 8000)).filter(Boolean) : [],
+        tools: toolList(a?.tools, 80),
+        response: s(a?.response, 8000), raw: s(a?.raw, 8000),
+      })) : [],
+      raw: s(d.raw, 12000),
+    } : undefined;
+    // Keep every final reply + its full context in a file on disk instead of carrying earlier responses in prompts.
+    if (stage === 'submitted' || stage === 'reply' || stage === 'details') {
+      try {
+        const file = path.join(runtime.data, 'decision-loop-history.jsonl');
+        fs.appendFileSync(file, JSON.stringify({
+          at: typeof payload.at === 'string' ? payload.at : new Date().toISOString(), stage,
+          tabId: String(tabId || ''), title: typeof payload.title === 'string' ? payload.title.slice(0, 200) : '',
+          objective: typeof payload.objective === 'string' ? payload.objective.slice(0, 140) : '',
+          target: typeof payload.target === 'string' ? payload.target.slice(0, 80) : '',
+          url: typeof payload.url === 'string' ? payload.url.slice(0, 500) : '',
+          text, turns, ...(details ? { details } : {}),
+        }) + '\n');
+      } catch { /* logging is best-effort */ }
+    }
+    mainWindow.webContents.send('mrgoose:arena:response', {
+      tabId: String(tabId || ''), stage,
+      text, turns,
+      objective: typeof payload.objective === 'string' ? payload.objective.slice(0, 140) : '',
+      target: typeof payload.target === 'string' ? payload.target.slice(0, 80) : '',
+      title: typeof payload.title === 'string' ? payload.title.slice(0, 200) : '',
+      url: typeof payload.url === 'string' ? payload.url.slice(0, 500) : '',
+      ...(details ? { details } : {}),
+      at: typeof payload.at === 'string' ? payload.at : new Date().toISOString(),
+    });
+  } catch { /* best effort */ }
+}
+let arenaReplyPoll = null;
+function startPlaywrightReplyPolling() {
+  if (arenaReplyPoll) return;
+  arenaReplyPoll = setInterval(async () => {
+    try {
+      if (!playwright || !mainWindow || mainWindow.isDestroyed()) return;
+      const replies = await playwright.pollArenaReplies();
+      for (const reply of replies || []) if (reply && typeof reply.text === 'string' && reply.text.trim()) forwardArenaResponse(reply, 'chrome');
+    } catch { /* browser closed / unavailable */ }
+  }, 220);
+  arenaReplyPoll.unref?.();
+}
+
 // All page callers share the same explicit-tab service. Only the cockpit may invoke IPC.
 function registerBridge() {
   const { ArenaBrowserService } = require('./arena-browser-service');
@@ -103,6 +174,15 @@ function registerBridge() {
   const handle = (name, action) => ipcMain.handle(name, (event, args = {}) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('UNAUTHORIZED_IPC');
     return action(args);
+  });
+  // The Arena tab observer (arena-tab-preload.js) reports a reply after the OPERATOR pressed Submit/Send.
+  // It never sends anything itself; forward the captured text to the workspace for the decision loop.
+  ipcMain.on('mrgoose:arena-response', (event, payload = {}) => {
+    try {
+      const tab = [...arena.tabs.values()].find(t => t.view.webContents.id === event.sender.id);
+      if (!tab) return;
+      forwardArenaResponse(payload, tab.id);
+    } catch { /* observer is best-effort; never break the browser */ }
   });
   handle('mrgoose:tabs:create', async ({ url }) => { const id = await arena.create(url); await presentArena(id); return id; });
   handle('mrgoose:tabs:select', async ({ tabId }) => { await presentArena(tabId); return arena.list(); });
@@ -157,6 +237,26 @@ function registerBridge() {
   handle('mrgoose:claude:send', request => claude.send(request));
   handle('mrgoose:claude:cancel', ({ requestId }) => claude.cancel(requestId));
   handle('mrgoose:claude:setup', ({ kind }) => claude.openSetup(kind));
+  // Chat answered by the operator's own OpenCode CLI: all of its tools stay on, it runs in the project folder
+  // so it can work on the app and its backend, and the Mr Goose MCP server keeps the fill-only rail.
+  const { OpenCodeBridge } = require('./opencode-bridge.cjs');
+  opencode = new OpenCodeBridge({ directory: path.join(runtime.data, 'opencode'),
+    cwd: app.isPackaged ? process.resourcesPath : PROJECT_ROOT,
+    mcpServer: () => (control ? control.management() : null),
+    onTurnStart: (id, turn) => chromeTurnsNow().begin(id, turn), onTurnEnd: id => chromeTurnsNow().end(id),
+    emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:opencode:event', event); } });
+  handle('mrgoose:opencode:status', () => opencode.status());
+  handle('mrgoose:opencode:models', options => opencode.models({ refresh: options?.refresh === true }));
+  handle('mrgoose:opencode:send', request => opencode.send(request));
+  handle('mrgoose:opencode:cancel', ({ requestId }) => opencode.cancel(requestId));
+  handle('mrgoose:opencode:setup', ({ kind }) => opencode.openSetup(kind));
+  handle('mrgoose:opencode:locate', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate OpenCode', properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'OpenCode', extensions: ['exe', 'cmd'] }] : [] });
+    if (picked.canceled || !picked.filePaths[0]) return opencode.status();
+    const saved = opencode.choosePath(picked.filePaths[0]);
+    return saved.ok ? opencode.status() : { installed: false, loggedIn: false, message: saved.message };
+  });
   // API-mode turns say when they start and end (Claude turns are known to the bridge itself)
   handle('mrgoose:chrome:begin', ({ turn, chat, label, challenge } = {}) => {
     const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -281,6 +381,23 @@ function answerOperator({ id, answer }) {
   return true;
 }
 
+// REST helper for the plugin's cockpit screens (same local backend, private token).
+async function backendApi(method, path, body = undefined, raw = false) {
+  const headers = { Authorization: 'Bearer ' + backendToken };
+  const init = { method, headers, signal: AbortSignal.timeout(60000) };
+  if (body !== undefined) {
+    if (raw) { headers['Content-Type'] = 'text/plain'; init.body = String(body); }
+    else { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  }
+  const response = await fetch(BACKEND_URL + path, init);
+  let value = null; try { value = await response.json(); } catch { /* no body */ }
+  if (!response.ok) {
+    const code = response.status === 404 ? 'NOT_FOUND' : (value?.code || 'BACKEND_ERROR');
+    throw Object.assign(new Error(value?.message || (typeof value === 'string' ? value : code)), { code });
+  }
+  return value;
+}
+
 async function startControl() {
   if (control) return;
   const { LocalControl } = require('./local-control');
@@ -293,7 +410,27 @@ async function startControl() {
     confirm: askOperator,
     turns: chromeTurnsNow(),
     binding: () => arenaBinding,
+    bind: challenge => {
+      const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+      arenaBinding = challenge && text(challenge.slug, 120) ? { slug: text(challenge.slug, 120), name: text(challenge.name, 120) || text(challenge.slug, 120), arenaUrl: text(challenge.arenaUrl, 2048) } : null;
+    },
+    openSource: url => openSourceUrl(url),
     data: async (operation, args) => {
+      // Plugin cockpit operations: same backend endpoints the app's own pages call.
+      if (operation === 'ui_challenges') return backendApi('GET', '/api/challenges');
+      if (operation === 'ui_challenge') return backendApi('GET', '/api/challenges/' + encodeURIComponent(args.challengeSlug || ''));
+      if (operation === 'ui_prompts') return backendApi('GET', '/api/prompts');
+      if (operation === 'ui_techniques') return backendApi('GET', '/api/techniques');
+      if (operation === 'ui_challenge_create') return backendApi('POST', '/api/challenges', { slug: args.slug, name: args.name, arenaUrl: args.arenaUrl });
+      if (operation === 'ui_challenge_patch') {
+        const patch = {};
+        if (args.name !== undefined) patch.name = args.name;
+        if (args.arenaUrl !== undefined) patch.arenaUrl = args.arenaUrl;
+        if (args.archived !== undefined) patch.archived = args.archived;
+        return backendApi('PATCH', '/api/challenges/' + encodeURIComponent(args.challengeSlug || ''), patch);
+      }
+      if (operation === 'ui_setting') return backendApi('PUT', '/api/settings', { key: args.key, value: args.value });
+      if (operation === 'ui_import_page_source') return backendApi('POST', '/api/import/page-source', args.html || '', true);
       const response = await fetch(BACKEND_URL + '/api/control/' + operation, { method: 'POST',
         headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(10000) });
       const value = await response.json();
@@ -406,6 +543,7 @@ app.whenReady().then(async () => {
   app.on('second-instance', (_event, argv) => { if (argv.includes('--arena-only')) { if (arenaWindow?.window) arenaWindow.show(); } else void showCockpit().catch(error => console.error(error.message)); });
   if (process.platform === 'win32') app.setAppUserModelId('com.mrgoose.cockpit');
   registerBridge();
+  startPlaywrightReplyPolling();
   if (app.isPackaged || !process.env.MRGOOSE_RENDERER_URL) {
     const { startCockpitServer } = require('./cockpit-server');
     cockpitServer = await startCockpitServer(runtime.client, { port: Number(process.env.MRGOOSE_RENDERER_PORT || 5175) });
@@ -450,5 +588,5 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
 // the Arena browser is closed here and now (not "soon"): a quit does not wait for promises, and a Chrome left behind
 // keeps the profile locked for the next start
-app.on('before-quit', () => { quitting = true; claude?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); opencode?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);

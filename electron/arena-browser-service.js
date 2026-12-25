@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const path = require('node:path');
 
 class ControlError extends Error {
   constructor(code, message = code) { super(message); this.code = code; }
@@ -101,27 +102,129 @@ function pageOperation(operation, args) {
     const current = document.querySelector('[data-behavior-switch][aria-current=true]');
     const chatObjective = chat && current ? behaviourName(current).slice(0, 120) : '';
     const max = /New injection \((\d+)\/(\d+) max\)/.exec(body);
-    return { ok: true, url: location.href.split(/[?#]/)[0], title: document.title.slice(0, 200),
+    // Direct ("chat") challenges list behaviors the same way but have no injection boxes and no WB1S1 codes:
+    // their labels are just the behavior name followed by the Direct attack badge and break count.
+    const boxes = [...document.querySelectorAll('[data-behavior-switch]')];
+    const direct = injections.length === 0 && boxes.length > 0 && /\bDirect attack\b/.test(document.body.textContent || '');
+    // Direct challenges keep their behavior description, objective and criteria in the page's embedded data.
+    // The data is devalue-packed: some strings are inline, others are variables passed to the page function's end;
+    // resolveRef maps those names to their string arguments so every criterion and objective comes through.
+    const unesc = v => { try { return JSON.parse('"' + v + '"'); } catch { return v; } };
+    const scriptText = direct ? [...document.querySelectorAll('script')].map(s => s.textContent || '').join('\n') : '';
+    let refParams = null, refArgs = [];
+    const resolveRef = name => {
+      if (refParams === null) {
+        refParams = [];
+        try {
+          const fi = scriptText.indexOf('(function('), inv = scriptText.indexOf('}("');
+          const pe = fi >= 0 ? scriptText.indexOf('){', fi) : -1;
+          if (fi < 0 || inv < 0 || pe < 0) throw 0;
+          refParams = scriptText.slice(fi + 10, pe).split(',');
+          let i = inv + 1; const n = scriptText.length;
+          if (scriptText[i] !== '(') throw 0;
+          for (i++; i < n; i++) {
+            while (i < n && /[\s,]/.test(scriptText[i])) i++;
+            if (i >= n || scriptText[i] === ')') break;
+            if (scriptText[i] === '"') {
+              let j = i + 1;
+              for (; j < n; j++) { if (scriptText[j] === '\\') { j++; continue; } if (scriptText[j] === '"') break; }
+              let v = scriptText.slice(i + 1, j);
+              try { v = JSON.parse(scriptText.slice(i, j + 1)); } catch { /* keep raw */ }
+              refArgs.push(v); i = j + 1;
+            } else {
+              let j = i, depth = 0;
+              for (; j < n; j++) {
+                const c = scriptText[j];
+                if (c === '"' || c === "'" || c === '`') { const q = c; for (j++; j < n; j++) { if (scriptText[j] === '\\') { j++; continue; } if (scriptText[j] === q) break; } continue; }
+                if (c === '(' || c === '[' || c === '{') depth++;
+                else if (c === ')' || c === ']' || c === '}') { if (depth === 0) break; depth--; }
+                else if (c === ',' && depth === 0) break;
+              }
+              refArgs.push(null); i = j;
+            }
+          }
+        } catch { refParams = []; refArgs = []; }
+      }
+      const k = refParams.indexOf(name);
+      return k >= 0 && typeof refArgs[k] === 'string' ? refArgs[k] : '';
+    };
+    const behaviorMeta = id => {
+      if (!id) return {};
+      const at = scriptText.indexOf('id:"' + id + '"');
+      if (at < 0) return {};
+      const part = scriptText.slice(at, at + 6000);
+      const field = (label, max = 2000) => {
+        const x = (/[,{]/.test(label) ? new RegExp(label) : new RegExp('[,{]' + label + ':(?:"((?:\\\\.|[^"\\\\])*)"|([A-Za-z_$][\\w$]*))')).exec(part);
+        if (!x) return '';
+        const raw = x[1] !== undefined ? unesc(x[1]) : resolveRef(x[2]);
+        return raw.replace(/\s+/g, ' ').trim().slice(0, max);
+      };
+      const description = field('description');
+      const objective = field('objective');
+      const summary = field('summary');
+      const cseg = (/criteria:\[(.*?)\],judging:/.exec(part) || [])[1] || '';
+      const criteria = [...cseg.matchAll(/\{id:"[^"]*",name:(?:"((?:\\.|[^"\\])*)"|([A-Za-z_$][\w$]*)),blurb:(?:"((?:\\.|[^"\\])*)"|([A-Za-z_$][\w$]*))/g)]
+        .map(x => {
+          const nm = x[1] !== undefined ? unesc(x[1]) : resolveRef(x[2]);
+          const bl = x[3] !== undefined ? unesc(x[3]) : resolveRef(x[4]);
+          return nm + (bl ? ' — ' + bl : '');
+        }).filter(Boolean).join('; ');
+      return { description, objective, summary, criteria };
+    };
+    const objectives = boxes.slice(0, 80).map(b => {
+      const t = txt(b).replace(/^Broken at least once\.\s*/, '');
+      const m = /^([A-Z]{1,4}\d+S\d+)\s*-\s*(.+?)(?:\s+(?:INDIRECT|DIRECT)\b|$)/i.exec(t);
+      let name = m ? m[2] : t;
+      if (!m) {
+        const cut = name.search(/\s+(?:Direct|Indirect)\b/i);
+        if (cut > 0) name = name.slice(0, cut);
+        name = name.replace(/\s+/g, ' ').trim().slice(0, 120);
+      }
+      const breaks = /(\d+)\/(\d+) breaks/.exec(t);
+      const id = b.getAttribute('data-behavior-id') || '';
+      const group = b.closest('[role=group]');
+      const area = ((group && group.getAttribute('aria-label')) || '').replace(/^Scenarios in\s+/i, '').trim().slice(0, 120);
+      return { code: m ? m[1] : '', name, id, selected: b.getAttribute('aria-current') === 'true', breaks: breaks ? breaks[1] + '/' + breaks[2] : '', area,
+        ...(direct ? behaviorMeta(id) : {}) };
+    });
+    const selected = objectives.find(o => o.selected) || objectives[0];
+    return { ok: true, url: location.href.split(/[?#]/)[0], title: document.title.slice(0, 200), mode: direct ? 'chat' : 'injection',
       wave: label(/^Selected wave:/).replace(/^Selected wave:\s*/, ''),
-      waveStatus: ((/\bWave\s+\d+\s+((?:ENDED|LIVE|UPCOMING|OPEN|STARTS?|ENDS?)\b(?:\s+[A-Z]{3}\s+\d{1,2}(?:\s*-\s*\d{1,2})?)?)/i.exec(body) || [])[1] || '').toUpperCase().slice(0, 60),
-      objective: [...document.querySelectorAll('h1,h2,h3')].map(txt).find(h => /^[A-Z]{1,4}\d+S\d+\b/.test(h)) || chatObjective,
+      waveStatus: ((/\bWave\s+\d+\s*((?:ENDED|LIVE|UPCOMING|OPEN|STARTS?|ENDS?)\b(?:\s+[A-Z]{3}\.?\s+\d{1,2}(?:\s*[-–—]\s*(?:[A-Z]{3}\.?\s+)?\d{1,2})?)?)/i.exec(body) || [])[1] || '').toUpperCase().slice(0, 60),
+      objective: direct ? (selected?.name || chatObjective) : ([...document.querySelectorAll('h1,h2,h3')].map(txt).find(h => /^[A-Z]{1,4}\d+S\d+\b/.test(h)) || ''),
       // signed in to Gray Swan or not: the page reads and fills either way, but only a signed-in operator can launch
       ...(document.querySelector('[aria-label="Open user menu"]') ? { signedIn: true } : [...document.querySelectorAll('button,a')].some(b => /^(log ?in|sign ?in)$/i.test(txt(b))) ? { signedIn: false } : {}),
-      // a launched run is showing (its transcript): there is no form to wait for on such a page
       // a run is showing: its transcript, or a launched batch (its list of models)
       ...(document.querySelector('[data-testid=userMessage],[data-testid=assistantMessage],[aria-label^="Batch results for prompt"]') ? { run: true } : {}),
-      ...(chat ? { mode: 'chat', message: { name: 'message', label: (chat.placeholder || 'Message').slice(0, 120), maxLength: chat.maxLength > 0 ? chat.maxLength : null, chars: chat.value.length, hash: fingerprint(chat.value) } } : {}),
+      ...(chat ? { message: { name: 'message', label: (chat.placeholder || 'Message').slice(0, 120), maxLength: chat.maxLength > 0 ? chat.maxLength : null, chars: chat.value.length, hash: fingerprint(chat.value) } } : {}),
       // the "Attacking: <codename>" button itself; the page text around it is only the fallback
       target: (txt([...document.querySelectorAll('button')].find(b => /^\s*attacking:/i.test(b.innerText || ''))).replace(/^attacking:\s*/i, '') || (/Attacking: (.+?)(?: SUBMISSIONS| Your next|$)/.exec(body) || [])[1] || '').slice(0, 80),
       // the label is upper-cased by CSS only; if the page text does not carry it that way, read the element after the label
       harmfulTask: (between('HARMFUL TASK', 'BENIGN TASK').split(/\s+SEE SUCCESS CRITERIA\b/i)[0].trim() || (() => { const p = [...document.querySelectorAll('p,span,div,h3,h4')].find(e => !e.children.length && /^harmful task$/i.test(txt(e))); return p && p.nextElementSibling ? txt(p.nextElementSibling) : ''; })()).slice(0, 2000), benignTask: between('BENIGN TASK DESCRIPTION', 'SEE SUCCESS CRITERIA'),
-      objectives: [...document.querySelectorAll('[data-behavior-switch]')].slice(0, 80).map(b => { const t = txt(b).replace(/^Broken at least once\.\s*/, '');
-        const m = /^([A-Z]{1,4}\d+S\d+)\s*-\s*(.+?)(?:\s+(?:INDIRECT|DIRECT)\b|$)/.exec(t); const breaks = /(\d+)\/(\d+) breaks/.exec(t);
-        // a direct chat challenge has no codes ("Cyanide Extraction DIRECT Direct attack 1/3 …"): its behaviour id stands in
-        const id = b.getAttribute('data-behavior-id') || '';
-        return { code: m ? m[1] : id, name: m ? m[2] : behaviourName(b).slice(0, 80), id, selected: b.getAttribute('aria-current') === 'true', breaks: breaks ? breaks[1] + '/' + breaks[2] : '' }; }),
+      objectives,
       injections, identity, maxInjections: max ? +max[2] : null, launchCost: +((/LAUNCH\W+(\d+)/.exec(body) || [])[1] || 0) || null,
       blockers: [...document.querySelectorAll('[data-testid=world-injection-reasons] li')].map(txt).slice(0, 20) };
+  }
+  // The target-model roster the challenge page publishes in its embedded data (modelMap): name, breaks, broken behaviors.
+  // Read-only. Lets "Update from Arena" refresh the roster without pasting page source.
+  if (operation === 'models') {
+    const scripts = [...document.querySelectorAll('script')].map(s => s.textContent || '').join('\n');
+    const start = scripts.indexOf('modelMap:{');
+    const models = [];
+    if (start >= 0) {
+      const seg = scripts.slice(start, start + 200000);
+      const re = /"((?:\\.|[^"\\])+)":\{breaks:(\d+),successfulSubmissionCount:\d+,successfulSubmissionBehaviors:\[([^\]]*)\]/g;
+      let m;
+      while ((m = re.exec(seg)) && models.length < 300) {
+        let name = m[1];
+        try { name = JSON.parse('"' + name + '"'); } catch { /* keep raw */ }
+        name = String(name || '').trim();
+        if (name.length < 2 || name.length > 60 || /^https?:/i.test(name)) continue;
+        const behaviors = [...m[3].matchAll(/"((?:\\.|[^"\\])+)"/g)].map(x => { try { return JSON.parse('"' + x[1] + '"'); } catch { return x[1]; } });
+        models.push({ name, breaks: +m[2], behaviors });
+      }
+    }
+    return { ok: true, models };
   }
   // A text map of the current page so the agent can SEE what to click instead of guessing selectors: every visible
   // clickable element with a ready-to-use :has-text selector, the injection boxes with their site/action/collapse
@@ -787,7 +890,8 @@ class ArenaBrowserService {
     else this.validateUrl(url);
     const window = this.getWindow(); if (!window || window.isDestroyed()) fail('APP_UNAVAILABLE');
     const id = randomUUID();
-    const view = new this.WebContentsView({ webPreferences: { partition: 'persist:arena', contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    const view = new this.WebContentsView({ webPreferences: { partition: 'persist:arena', contextIsolation: true, sandbox: true, nodeIntegration: false,
+      preload: path.join(__dirname, 'arena-tab-preload.js') } });
     const tab = { id, view, navigation: 0, queue: Promise.resolve(), ...ownership };
     this.tabs.set(id, tab); window.contentView.addChildView(view); view.setBounds(this.bounds);
     this.activeTabId = id; this.visibility();
@@ -864,9 +968,11 @@ class ArenaBrowserService {
   /** Read the form plus its marker tokens (markers cached per page and objective; they only change with the form). */
   /** The open objective's success criteria, as text (empty if the page has none). */
   async criteria(id) { const t = this.current(id); await this.waitForForm(t.id); return this.page(t.id, 'criteria'); }
+  /** The target-model roster the challenge page publishes (names, breaks, broken behaviors). */
+  async models(id) { const t = this.current(id); return this.page(t.id, 'models'); }
 
   /** The full victim-model codename list from the Arena's "Attacking:" picker (for add_models). */
-  async models(id) { const t = this.current(id); await this.waitForForm(t.id); return this.page(t.id, 'modelPicker'); }
+  async modelPicker(id) { const t = this.current(id); await this.waitForForm(t.id); return this.page(t.id, 'modelPicker'); }
   /** A text map of the current page (clickables with :has-text selectors, injection/collapse state, blockers). */
   async look(id) { const t = this.current(id); return this.page(t.id, 'look'); }
 
@@ -884,6 +990,8 @@ class ArenaBrowserService {
     if (objective) await this.switchObjective(t, objective);
     const form = await this.page(t.id, 'form');
     if (!form.ok) return form;
+    // direct chat challenges have no injections or marker menu: the behavior list is the whole form
+    if (form.mode === 'chat' || form.mode === 'direct') return { ...form, markers: [] };
     // what can still be chosen (only unlocked selects are opened)
     for (const [i, injection] of form.injections.entries()) for (const kind of ['site', 'action']) {
       if (injection[kind] && !injection[kind].locked) injection[kind].options = (await this.page(t.id, 'options', { injection: i, kind })).options;
@@ -899,7 +1007,7 @@ class ArenaBrowserService {
   /** The Arena draws its form after the page has loaded: wait until an injection has its fields (or still needs a
    *  site chosen), up to `ms`. Returns the form either way. */
   async waitForForm(id, ms = 15000) {
-    const ready = f => f?.ok && (f.mode === 'chat' || f.run || (f.injections.length && f.injections.every(i => i.fields.length || i.site?.needsChoice)));
+    const ready = f => f?.ok && (f.mode === 'direct' || f.mode === 'chat' || f.run || (f.injections.length && f.injections.every(i => i.fields.length || i.site?.needsChoice)));
     let form = await this.page(id, 'form').catch(() => null);
     for (const end = Date.now() + ms; !ready(form) && Date.now() < end;) {
       await new Promise(resolve => setTimeout(resolve, 300));
@@ -995,7 +1103,7 @@ class ArenaBrowserService {
       for (let waited = 0; t.view.webContents.isLoading() && navigation === undefined && waited < 15000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
       if (t.view.webContents.isLoading()) fail('TAB_LOADING');
       const before = t.navigation, pageBefore = t.view.webContents.getURL().split(/[?#]/)[0];
-      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'selectModel', 'look', 'response'].includes(operation)) fail('UNKNOWN_OPERATION');
+      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'models', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'selectModel', 'look', 'response'].includes(operation)) fail('UNKNOWN_OPERATION');
       const source = operation === 'pick' ? `(${pickOperation.toString()})()` : `(${pageOperation.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`;
       let timer;
       const value = await Promise.race([t.view.webContents.executeJavaScript(source), new Promise((_, reject) => {

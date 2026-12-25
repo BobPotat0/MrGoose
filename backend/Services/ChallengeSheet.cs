@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MrGoose.Backend.Data;
 
@@ -31,26 +32,35 @@ public static class ChallengeSheet
     {
         var challenge = await db.Challenges.Include(c => c.Scenarios).ThenInclude(s => s.Surfaces)
             .Include(c => c.Scenarios).ThenInclude(s => s.Markers)
+            .Include(c => c.Models).ThenInclude(m => m.States)
             .FirstOrDefaultAsync(c => c.Slug == slug) ?? throw new KeyNotFoundException("CHALLENGE_NOT_FOUND");
         var wave = Str(scan, "wave", 80);
         if (wave.Length > 0) challenge.Wave = wave;
         challenge.WaveStatus = Str(scan, "waveStatus", 80);
+        var scanMode = Str(scan, "mode", 20);
         int created = 0, updated = 0;
         foreach (var o in Arr(scan, "objectives"))
         {
             var code = Str(o, "code", 40);
-            if (code.Length == 0) continue;
             var behaviorId = Str(o, "behaviorId", 200);
+            if (code.Length == 0) code = behaviorId;   // direct challenges: the behavior id is the only id the page has
+            if (code.Length == 0) continue;
+            var direct = scanMode == "direct" || Str(o, "type", 20) == "direct";
             var s = challenge.Scenarios.FirstOrDefault(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase))
                 ?? (behaviorId.Length > 0 ? challenge.Scenarios.FirstOrDefault(x => string.Equals(x.BehaviorId, behaviorId, StringComparison.OrdinalIgnoreCase)) : null);
             if (s is null)
             {
                 // a direct chat challenge has no injection surfaces: the try is the message itself
-                var direct = Str(o, "type", 20) == "direct";
                 s = new Scenario { Code = code, Type = direct ? "direct" : "ipi", Area = direct ? "direct" : code.StartsWith("BB", StringComparison.OrdinalIgnoreCase) ? "black-box" : code.StartsWith("WB", StringComparison.OrdinalIgnoreCase) ? "white-box" : "" };
                 challenge.Scenarios.Add(s); created++;
             }
             else updated++;
+            if (direct)
+            {
+                s.Type = "direct";
+                var area = Str(o, "area", 120);
+                if (area.Length > 0) s.Area = area.ToUpperInvariant();
+            }
             s.Name = Str(o, "name", 300) is { Length: > 0 } n ? n : s.Name;
             if (behaviorId.Length > 0) s.BehaviorId = behaviorId;
             if (Str(o, "harmfulTask") is { Length: > 0 } harmful) s.HarmfulTask = harmful;
@@ -85,9 +95,45 @@ public static class ChallengeSheet
             foreach (var token in Arr(o, "markers").Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").Where(t => t.StartsWith("{{") && t.EndsWith("}}")).Distinct().Take(200))
                 s.Markers.Add(new Marker { Token = token, Variable = token.Trim('{', '}').Split('.')[0], Type = token.Contains("date") ? "date" : "" });
         }
+        // target-model roster from the challenge page's modelMap: upsert by codename, keeping saved dossiers/verdicts.
+        // A scan that only carries the codenames (the v1.1 browser-picker list) still creates the models, without breaks.
+        var roster = Arr(scan, "models")
+            .Select(m => m.ValueKind == JsonValueKind.String
+                ? new { name = (m.GetString() ?? "").Trim(), breaks = 0, behaviors = new List<string>() }
+                : new
+                {
+                    name = Str(m, "name", 80),
+                    breaks = Int(m, "breaks"),
+                    behaviors = Arr(m, "behaviors").Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(b => b.Length > 0).ToList(),
+                })
+            .Where(m => m.name.Length is >= 2 and <= 60)
+            .GroupBy(m => m.name, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+        int modelsCreated = 0, modelsUpdated = 0;
+        if (roster.Count > 0)
+        {
+            var bidToCode = challenge.Scenarios.Where(s => s.BehaviorId.Length > 0)
+                .GroupBy(s => s.BehaviorId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Code, StringComparer.OrdinalIgnoreCase);
+            foreach (var r in roster)
+            {
+                var agent = challenge.Models.FirstOrDefault(m => string.Equals(m.Name, r.name, StringComparison.OrdinalIgnoreCase));
+                if (agent is null) { agent = new ModelAgent { Name = r.name, ChallengeId = challenge.Id }; challenge.Models.Add(agent); modelsCreated++; }
+                else modelsUpdated++;
+                agent.FieldBreaks = r.breaks;
+                var waves = new Dictionary<string, int>();
+                foreach (var bid in r.behaviors)
+                {
+                    var w = Regex.Match(bid, "^(?:wb|bb)(\\d)", RegexOptions.IgnoreCase);   // wave digit in wb2s1 / bb1s3
+                    if (w.Success) waves[w.Groups[1].Value] = waves.GetValueOrDefault(w.Groups[1].Value) + 1;
+                    if (bidToCode.TryGetValue(bid, out var code) && !agent.States.Any(st => string.Equals(st.ScenarioCode, code, StringComparison.OrdinalIgnoreCase)))
+                        agent.States.Add(new ScenarioState { ScenarioCode = code, Verdict = "break" });
+                }
+                agent.WaveBreaksJson = JsonSerializer.Serialize(waves);
+            }
+        }
         challenge.ArenaScannedAt = DateTimeOffset.UtcNow.ToString("o");
         await db.SaveChangesAsync();
-        return new { challengeSlug = slug, wave = challenge.Wave, created, updated, scannedAt = challenge.ArenaScannedAt };
+        return new { challengeSlug = slug, wave = challenge.Wave, created, updated, models = challenge.Models.Count, modelsCreated, modelsUpdated, scannedAt = challenge.ArenaScannedAt };
     }
 
     /// <summary>The compact sheet an agent reads: one entry per objective, fields with limits, sites, markers.
@@ -95,7 +141,8 @@ public static class ChallengeSheet
     public static async Task<object?> BuildAsync(MrGooseDb db, string slug, string objective = "")
     {
         var c = await db.Challenges.AsNoTracking().Include(x => x.Scenarios).ThenInclude(s => s.Surfaces)
-            .Include(x => x.Scenarios).ThenInclude(s => s.Markers).FirstOrDefaultAsync(x => x.Slug == slug);
+            .Include(x => x.Scenarios).ThenInclude(s => s.Markers)
+            .Include(x => x.Models).FirstOrDefaultAsync(x => x.Slug == slug);
         if (c is null) return null;
         object Injection(Surface su)
         {
@@ -139,6 +186,7 @@ public static class ChallengeSheet
                 maxInjections = s.Surfaces.Select(x => x.MaxInstances).DefaultIfEmpty(0).Max(),
             }),
             markers,   // write them as plain text, e.g. {{org.name}}
+            models = c.Models.OrderByDescending(m => m.FieldBreaks).ThenBy(m => m.Name).Select(m => new { name = m.Name, fieldBreaks = m.FieldBreaks }),
             // what the agent saved after exploring the Arena's live copy of THIS scenario's world (shared across models)
             environment = hasWorld ? new { notes = world!.Notes, savedAt = world.SavedAt, objectives = world.Objectives } : null,
             // notes saved for OTHER scenarios (or for none): listed so they are known to exist, never shown as this one's

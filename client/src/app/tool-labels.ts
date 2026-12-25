@@ -23,7 +23,7 @@ const LABELS: Record<string, string> = {
   // encode / web
   encode: 'Encoding a payload', encode_chain: 'Encoding a payload', list_encoders: 'Listing encoders', web_search: 'Searching the web',
   // arena (page-mediated)
-  // Mr Goose MCP tools (used when Claude Code answers the chat)
+  // Mr Goose MCP tools (used when Claude Code or OpenCode answers the chat)
   mrgoose_status: 'Checking Mr Goose', library_search: 'Searching the library', library_read: 'Reading a library record',
   organizer_catalog: 'Listing library operations', organizer_run: 'Running a library operation', read_attack_context: 'Reading the attack context',
   arena_tabs: 'Listing arena tabs', arena_profiles: 'Reading field profiles', arena_inspect: 'Inspecting the arena form', arena_bind_profile: 'Mapping arena fields',
@@ -34,11 +34,16 @@ const LABELS: Record<string, string> = {
   tries_history: 'Reading earlier tries', tries_mark: 'Marking a verdict', env_open: 'Opening the environment', env_read: 'Exploring the environment', env_click: 'Exploring the environment', env_save: 'Saving environment notes',
   arena_form: 'Reading the Arena form', arena_write: 'Filling the Arena', arena_open_tab: 'Opening an arena tab', arena_fill: 'Filling a field', arena_read: 'Reading the arena', arena_snapshot: 'Reading the arena', arena_pick: 'Picking a field', arena_list_tabs: 'Listing arena tabs', arena_select_tab: 'Switching arena tab', arena_close_tab: 'Closing an arena tab',
   arena_models: 'Reading the model list', arena_click: 'Clicking the page', arena_look: 'Looking at the page', arena_models_list: 'Reading the model list',
+  // OpenCode CLI built-in tools (the full CLI mode runs with all of them on)
+  shell: 'Running a command', read: 'Reading a file', write: 'Writing a file', edit: 'Editing a file', patch: 'Editing files',
+  glob: 'Finding files', grep: 'Searching files', list: 'Listing files', webfetch: 'Reading a web page', websearch: 'Searching the web',
+  question: 'Asking a question', skill: 'Using a skill', subagent: 'Running a subtask', task: 'Running a subtask',
+  todowrite: 'Updating the task list', todoread: 'Reading the task list',
 };
 
 import type { ToolDetail } from './models';
 
-const DETAIL_KEYS = ['query', 'scenarioCode', 'modelName', 'collection', 'tool', 'challengeSlug', 'attemptId', 'url', 'title', 'slot', 'site', 'try', 'verdict'] as const;
+const DETAIL_KEYS = ['query', 'scenarioCode', 'modelName', 'collection', 'tool', 'challengeSlug', 'attemptId', 'url', 'title', 'slot', 'site', 'try', 'verdict', 'command', 'filePath', 'path', 'pattern'] as const;
 
 /** The short, descriptive fields of a tool call's arguments (JSON or object); payload bodies are ignored. */
 export function toolDetail(args: unknown): ToolDetail | undefined {
@@ -55,7 +60,8 @@ export function toolLine(name: string, detail?: ToolDetail): string {
   if (name === 'organizer_run' && detail?.tool) return toolLabel(detail.tool);
   const d = detail ?? {};
   const target = d.scenarioCode && d.modelName ? `${d.scenarioCode} × ${d.modelName}` : d.scenarioCode || d.modelName;
-  const parts = [d.query ? `"${d.query}"` : d.collection, target, d.attemptId ? `#${d.attemptId}` : undefined, d.site, d.try, d.verdict, d.title].filter(Boolean);
+  const parts = [d.command, d.query ? `"${d.query}"` : undefined, d.pattern ? `"${d.pattern}"` : undefined, d.filePath || d.path, d.collection,
+    target, d.attemptId ? `#${d.attemptId}` : undefined, d.site, d.try, d.verdict, d.title].filter(Boolean);
   return parts.length ? `${toolLabel(name)} · ${parts.join(' · ')}` : toolLabel(name);
 }
 
