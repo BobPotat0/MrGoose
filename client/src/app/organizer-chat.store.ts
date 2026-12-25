@@ -1,6 +1,6 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { BackendService, ChatMsg } from './backend.service';
-import { ChromeState, ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
+import { ArenaSubmitEvent, ChromeState, ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
 import { ArenaService } from './arena.service';
 import { ToastService } from './toast.service';
 import { ContextStore } from './context.store';
@@ -165,9 +165,48 @@ export class OrganizerChatStore {
     if (!filled && !opened) return;
     this.edit(t, v => [...v, { type: 'arena', text: filled ? 'Filled in the Arena · not launched' : 'Opened in the Arena' }]);
   }
+  private launchedCodes = new Set<string>();
   private filledLine(w: WrittenTry): ViewItem {
-    const text = ['Filled in the Arena', w.code, w.title, w.slot, 'not launched'].filter(Boolean).join(' · ');
+    const launched = !!w.code && this.launchedCodes.has(w.code);
+    const text = ['Filled in the Arena', w.code, w.title, w.slot, launched ? 'launched' : 'not launched'].filter(Boolean).join(' · ');
     return { type: 'arena', text, ...(w.tab ? { tab: w.tab } : {}), ...(w.slot ? { slot: w.slot } : {}), ...(w.tryId ? { tryId: w.tryId } : {}) };
+  }
+
+  /** The operator launched a filled try in the Arena browser: update the matching chat line from
+   *  "not launched" to "launched". Matched by the try code in the page title (e.g. SE-01·1), else the latest line. */
+  private markLaunched(event: ArenaSubmitEvent) {
+    if (!event) return;
+    const code = (/\b([A-Z]{2}-\d{2,3})\b/.exec(event.title || '') || [])[1] || '';
+    if (code) this.launchedCodes.add(code);
+    let alreadyLaunched = false;
+    const mark = (v: ViewItem[]): ViewItem[] => {
+      let idx = -1;
+      for (let i = v.length - 1; i >= 0; i--) {
+        const it = v[i]; if (it.type !== 'arena' || !/not launched/i.test(it.text)) continue;
+        if (code && !it.text.includes(code)) continue;
+        idx = i; break;
+      }
+      if (idx < 0 && !code) {
+        for (let i = v.length - 1; i >= 0; i--) if (v[i].type === 'arena' && /not launched/i.test(v[i].text)) { idx = i; break; }
+      }
+      if (idx < 0) return v;
+      const next = [...v];
+      next[idx] = { ...next[idx], text: next[idx].text.replace(/not launched(?: here)?/gi, 'launched') };
+      return next;
+    };
+    const activeNext = mark(this.view());
+    if (activeNext !== this.view()) { this.view.set(activeNext); alreadyLaunched = true; }
+    for (const t of this.live.values()) {
+      if (this.isActive(t)) { t.view = this.view(); continue; }
+      const r = mark(t.view); if (r !== t.view) { t.view = r; alreadyLaunched = true; }
+    }
+    if (alreadyLaunched) {
+      this.sessions.update(list => list.map(s => {
+        if (s.id === this.activeId()) return { ...s, view: this.view() };
+        const r = mark(s.view); return r === s.view ? s : { ...s, view: r };
+      }));
+      this.save();
+    }
   }
 
   /** Bring the Arena forward on the tab this line filled. A closed tab only shows the Arena. */
@@ -207,6 +246,9 @@ export class OrganizerChatStore {
     this.backend.onOrganizerConfirm(card => this.askConfirm(card, 'app'), v => this.closeConfirm(v.id, v.answer === 'expired' ? 'expired' : 'stopped'));
     const chrome = window.mrgoose?.chrome;
     if (chrome) { chrome.onState(s => this.chrome.set(s)); void chrome.state().then(s => this.chrome.set(s)).catch(() => {}); }
+    // The browser observer reports the operator's Submit/Launch (and the reply): flip the matching
+    // "Filled in the Arena … not launched" chat line to "launched" right away.
+    window.mrgoose?.arena?.onResponse?.((event) => this.markLaunched(event));
   }
 
   /** An agent wants to remove data: a card in the chat waits for the operator. Nothing is removed until Delete. */

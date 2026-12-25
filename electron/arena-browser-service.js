@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const path = require('node:path');
 
 class ControlError extends Error {
   constructor(code, message = code) { super(message); this.code = code; }
@@ -889,7 +890,8 @@ class ArenaBrowserService {
     else this.validateUrl(url);
     const window = this.getWindow(); if (!window || window.isDestroyed()) fail('APP_UNAVAILABLE');
     const id = randomUUID();
-    const view = new this.WebContentsView({ webPreferences: { partition: 'persist:arena', contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    const view = new this.WebContentsView({ webPreferences: { partition: 'persist:arena', contextIsolation: true, sandbox: true, nodeIntegration: false,
+      preload: path.join(__dirname, 'arena-tab-preload.js') } });
     const tab = { id, view, navigation: 0, queue: Promise.resolve(), ...ownership };
     this.tabs.set(id, tab); window.contentView.addChildView(view); view.setBounds(this.bounds);
     this.activeTabId = id; this.visibility();

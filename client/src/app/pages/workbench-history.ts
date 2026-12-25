@@ -20,6 +20,13 @@ export interface WbSession {
   usedTechniques: string[];
   view: WbViewItem[];
   messages: ChatMsg[];
+  /** Decision loop state: response captured on Arena Submit + previous ones, operator call, last decision. */
+  victimResponse?: string;
+  victimDetails?: unknown;
+  previousResponses?: { text: string; at: string; objective?: string; target?: string }[];
+  operatorInstructions?: string;
+  operatorVerdict?: string;
+  decisionResult?: unknown;
 }
 export interface WbHistory { version: 1; activeId: string; sessions: WbSession[]; }
 
@@ -34,6 +41,11 @@ export function readWbHistory(raw: string | null): WbHistory | null {
     && str(s.modelName) && str(s.scenarioCode) && str(s.aStep) && str(s.crafted) && str(s.victim)
     && (s.titleSource === undefined || ['auto', 'custom'].includes(s.titleSource))
     && (s.archived === undefined || typeof s.archived === 'boolean')
+    && (s.victimResponse === undefined || str(s.victimResponse))
+    && (s.victimDetails === undefined || s.victimDetails === null || typeof s.victimDetails === 'object')
+    && (s.previousResponses === undefined || (Array.isArray(s.previousResponses) && s.previousResponses.every((r: any) => r && str(r.text))))
+    && (s.operatorInstructions === undefined || str(s.operatorInstructions))
+    && (s.operatorVerdict === undefined || str(s.operatorVerdict))
     && Array.isArray(s.usedTechniques) && s.usedTechniques.every(str)
     && Array.isArray(s.view) && s.view.every(item)
     && Array.isArray(s.messages) && s.messages.every((m: any) => m && ['user', 'assistant', 'system'].includes(m.role) && str(m.content));

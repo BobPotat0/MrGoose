@@ -88,6 +88,15 @@ opencode run --standalone --format json --agent mrgoose --auto --thinking [--mod
 
 Errors before spawn return `{ ok: false, code, message }` from `send()`; the store shows them as a failed turn.
 
+## Decision loop and automatic mode
+
+The decision loop lives in the renderer and does not add an OpenCode-specific code path. OpenCode is reached through the same `sendViaBridge('opencode', …)` used by a manual composer prompt:
+
+- **Manual prompt:** `organizer.ts` wraps the operator prompt with the captured Arena response, thinking, tool calls, sub-agent traces and optional decision scores (`attachContext()`), then calls `chat.sendOpenCode(text, context, model)`. The store sends the request prompt as `context.prefix + "\n\n" + text`, passes the chat's saved `opencodeSessionId` as `sessionId` and the chosen model, and handles the normal `opencode.onEvent` stream. See [Decision loop integration](DECISION_LOOP.md).
+- **Automatic mode:** the decision loop emits its captured context (with no operator prompt) to `organizer.ts`, which queues it until the active turn finishes and then calls the shared `dispatchToAgent(text)`; in OpenCode mode that is `chat.sendOpenCode(text, challengeContext, model)`. The setup guard (`needsOpenCodeSetup()`) blocks the automatic send with a toast if OpenCode is not installed/signed in, leaving the capture in the decision loop for a manual send. See [Automatic loop integration](AUTOMATIC_LOOP.md).
+- **Session continuity:** both paths send the same `t.opencodeSession` on later turns, so an automatic turn continues the chat's existing OpenCode session exactly like a typed prompt. **New chat** still clears it. The bridge's validation, overlay config, stdin prompt and NDJSON parser are unchanged.
+- **Credentials/rail:** no decision setting is forwarded into the OpenCode bridge; the operator's OpenCode login and Mr Goose's fill-only MCP rail are the same as for any other turn.
+
 ## Sessions in detail
 
 - The chat history type `AgentConversation` has an optional `opencodeSessionId`. It is validated in `readAgentHistory()` and saved wherever chats are saved (`localStorage` key `mg.agent-history.v1:<backendUrl>`).

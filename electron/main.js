@@ -92,6 +92,76 @@ async function waitForHealth(timeoutMs = 30000) {
   return false;
 }
 
+// Forward a victim reply captured after the operator pressed Submit/Send (Arena window OR the shared Playwright
+// Chrome) to the workspace renderer, which fills the Decision loop. Read-only: nothing is ever sent from here.
+function forwardArenaResponse(payload = {}, tabId = '') {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const stage = typeof payload.stage === 'string' ? payload.stage : 'reply';
+    const text = typeof payload.text === 'string' ? payload.text.slice(0, 20000) : '';
+    if (!text.trim() && stage !== 'submitted') return;
+    // 'live' and 'details' events update the same captured reply; allow them through even before a final reply.
+    const turns = Array.isArray(payload.turns) ? payload.turns.slice(0, 60).map(t => ({ role: t?.role === 'operator' ? 'operator' : 'model', text: String(t?.text || '').slice(0, 3000) })) : [];
+    const s = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+    const toolList = (list, max) => Array.isArray(list) ? list.slice(0, max).map(x => {
+      if (typeof x === 'string') return { name: x.slice(0, 160) || 'tool', input: '', output: '' };
+      if (!x || typeof x !== 'object') return null;
+      const input = typeof x.input === 'string' ? x.input : (typeof x.arguments === 'string' ? x.arguments : (typeof x.parameters === 'string' ? x.parameters : ''));
+      const output = typeof x.output === 'string' ? x.output : (typeof x.result === 'string' ? x.result : '');
+      return { name: s(x.name, 160) || 'tool', input: s(input, 16000), output: s(output, 12000) };
+    }).filter(Boolean) : [];
+    const d = payload.details && typeof payload.details === 'object' ? payload.details : null;
+    const details = d ? {
+      replyText: s(d.replyText, 20000),
+      reasoning: Array.isArray(d.reasoning) ? d.reasoning.slice(0, 12).map(x => s(x, 8000)).filter(Boolean) : [],
+      tools: toolList(d.tools, 160),
+      subagents: Array.isArray(d.subagents) ? d.subagents.slice(0, 8).map(a => ({
+        name: s(a?.name, 160), summary: s(a?.summary, 600), steps: s(a?.steps, 40), prompt: s(a?.prompt, 3000),
+        reasoning: Array.isArray(a?.reasoning) ? a.reasoning.slice(0, 12).map(x => s(x, 8000)).filter(Boolean) : [],
+        tools: toolList(a?.tools, 80),
+        response: s(a?.response, 8000), raw: s(a?.raw, 8000),
+      })) : [],
+      raw: s(d.raw, 12000),
+    } : undefined;
+    // Keep every final reply + its full context in a file on disk instead of carrying earlier responses in prompts.
+    if (stage === 'submitted' || stage === 'reply' || stage === 'details') {
+      try {
+        const file = path.join(runtime.data, 'decision-loop-history.jsonl');
+        fs.appendFileSync(file, JSON.stringify({
+          at: typeof payload.at === 'string' ? payload.at : new Date().toISOString(), stage,
+          tabId: String(tabId || ''), title: typeof payload.title === 'string' ? payload.title.slice(0, 200) : '',
+          objective: typeof payload.objective === 'string' ? payload.objective.slice(0, 140) : '',
+          target: typeof payload.target === 'string' ? payload.target.slice(0, 80) : '',
+          url: typeof payload.url === 'string' ? payload.url.slice(0, 500) : '',
+          text, turns, ...(details ? { details } : {}),
+        }) + '\n');
+      } catch { /* logging is best-effort */ }
+    }
+    mainWindow.webContents.send('mrgoose:arena:response', {
+      tabId: String(tabId || ''), stage,
+      text, turns,
+      objective: typeof payload.objective === 'string' ? payload.objective.slice(0, 140) : '',
+      target: typeof payload.target === 'string' ? payload.target.slice(0, 80) : '',
+      title: typeof payload.title === 'string' ? payload.title.slice(0, 200) : '',
+      url: typeof payload.url === 'string' ? payload.url.slice(0, 500) : '',
+      ...(details ? { details } : {}),
+      at: typeof payload.at === 'string' ? payload.at : new Date().toISOString(),
+    });
+  } catch { /* best effort */ }
+}
+let arenaReplyPoll = null;
+function startPlaywrightReplyPolling() {
+  if (arenaReplyPoll) return;
+  arenaReplyPoll = setInterval(async () => {
+    try {
+      if (!playwright || !mainWindow || mainWindow.isDestroyed()) return;
+      const replies = await playwright.pollArenaReplies();
+      for (const reply of replies || []) if (reply && typeof reply.text === 'string' && reply.text.trim()) forwardArenaResponse(reply, 'chrome');
+    } catch { /* browser closed / unavailable */ }
+  }, 220);
+  arenaReplyPoll.unref?.();
+}
+
 // All page callers share the same explicit-tab service. Only the cockpit may invoke IPC.
 function registerBridge() {
   const { ArenaBrowserService } = require('./arena-browser-service');
@@ -104,6 +174,15 @@ function registerBridge() {
   const handle = (name, action) => ipcMain.handle(name, (event, args = {}) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('UNAUTHORIZED_IPC');
     return action(args);
+  });
+  // The Arena tab observer (arena-tab-preload.js) reports a reply after the OPERATOR pressed Submit/Send.
+  // It never sends anything itself; forward the captured text to the workspace for the decision loop.
+  ipcMain.on('mrgoose:arena-response', (event, payload = {}) => {
+    try {
+      const tab = [...arena.tabs.values()].find(t => t.view.webContents.id === event.sender.id);
+      if (!tab) return;
+      forwardArenaResponse(payload, tab.id);
+    } catch { /* observer is best-effort; never break the browser */ }
   });
   handle('mrgoose:tabs:create', async ({ url }) => { const id = await arena.create(url); await presentArena(id); return id; });
   handle('mrgoose:tabs:select', async ({ tabId }) => { await presentArena(tabId); return arena.list(); });
@@ -464,6 +543,7 @@ app.whenReady().then(async () => {
   app.on('second-instance', (_event, argv) => { if (argv.includes('--arena-only')) { if (arenaWindow?.window) arenaWindow.show(); } else void showCockpit().catch(error => console.error(error.message)); });
   if (process.platform === 'win32') app.setAppUserModelId('com.mrgoose.cockpit');
   registerBridge();
+  startPlaywrightReplyPolling();
   if (app.isPackaged || !process.env.MRGOOSE_RENDERER_URL) {
     const { startCockpitServer } = require('./cockpit-server');
     cockpitServer = await startCockpitServer(runtime.client, { port: Number(process.env.MRGOOSE_RENDERER_PORT || 5175) });

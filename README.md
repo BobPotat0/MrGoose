@@ -87,6 +87,15 @@ The desktop app uses your installed `opencode`; setup can install it, sign you i
 </details>
 
 <details>
+<summary><b>Decision loop and automatic mode</b></summary>
+
+The **decision loop** above the chat composer captures the Arena victim reply, its thinking, tool calls and sub-agent traces when you press Submit, optionally scores them with an editable decision model, and attaches the whole capture to your next prompt. **Automatic** mode skips the prompt and sends the captured context straight to the selected agent (API, Claude Code or OpenCode). Scoring is optional and never blocks capture or sending.
+
+See [Decision loop integration](docs/DECISION_LOOP.md) and [Automatic loop integration](docs/AUTOMATIC_LOOP.md). All developer docs are indexed in [docs/README.md](docs/README.md).
+
+</details>
+
+<details>
 <summary><b>Use another MCP client</b></summary>
 
 Mr Goose can also be driven by an external agent such as Claude Desktop. With the app running, copy the configuration from **Settings → Local MCP** into your client. No key or token needs to be pasted. See [MCP setup and tools](mcp/README.md).

@@ -53,6 +53,23 @@ contextBridge.exposeInMainWorld('mrgoose', {
   // Open a Source-library link in its own standalone browser window (never embedded, never the arena).
   openUrl: (url) => ipcRenderer.invoke('mrgoose:open-url', { url }),
 
+  // A reply captured after the operator pressed Submit/Send in the Arena browser (observer only).
+  // Buffered while no page is listening so a reply is never lost if the operator is on another tab/page.
+  arena: (() => {
+    const subscribers = new Set();
+    const pending = [];
+    ipcRenderer.on('mrgoose:arena:response', (_event, value) => {
+      if (!subscribers.size) { pending.push(value); if (pending.length > 10) pending.shift(); return; }
+      for (const cb of subscribers) { try { cb(value); } catch { /* listener error must not break others */ } }
+    });
+    return {
+      onResponse: (callback) => {
+        subscribers.add(callback);
+        if (pending.length) { const queued = pending.splice(0); for (const value of queued) { try { callback(value); } catch { /* ignore */ } } }
+        return () => subscribers.delete(callback);
+      },
+    };
+  })(),
   // embedded arena tabs (native WebContentsView, managed in main)
   tabs: {
     create: (url) => ipcRenderer.invoke('mrgoose:tabs:create', { url }),

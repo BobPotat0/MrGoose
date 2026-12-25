@@ -19,6 +19,7 @@ import { SelectComponent, SelectOption } from '../select.component';
 import { SegComponent, SegOption } from '../ui/seg.component';
 import { ChipComponent } from '../ui/chip.component';
 import { SkillsComponent } from '../ui/skills.component';
+import { DecisionLoopComponent } from '../ui/decision-loop.component';
 import { ConfirmService } from '../ui/dialog.component';
 import { ClaudeStatus, KnowledgeNote, OpenCodeModel, OpenCodeStatus, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
 
@@ -49,7 +50,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
 
 @Component({
   selector: 'mg-assistant',
-  imports: [FormsModule, OrganizerFilesComponent, InspectorComponent, ModelSettingsComponent, MarkdownPreviewComponent, SelectComponent, SegComponent, ChipComponent, SkillsComponent],
+  imports: [FormsModule, OrganizerFilesComponent, InspectorComponent, ModelSettingsComponent, MarkdownPreviewComponent, SelectComponent, SegComponent, ChipComponent, SkillsComponent, DecisionLoopComponent],
   host: { '(document:keydown.escape)': 'skillsOpen.set(false); closeSheet(); menuFor.set(null)', '(document:click)': 'menuFor.set(null)' },
   template: `
     <section class="page agent-page">
@@ -291,6 +292,8 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
           }
           </div>
         </div>
+
+        <mg-decision-loop [sessionId]="chat.activeId()" [slug]="ctx.slug()" [scenarioCode]="ctx.scenario()" [modelName]="ctx.model()" [scenario]="ctx.scenarioDto()" (autoSend)="onAutoSend($event)" />
 
         <div class="composer-dock">
           @if (needsClaudeSetup()) {
@@ -783,6 +786,8 @@ export class OrganizerPage implements OnDestroy {
   /** Items at or after this index animate in (set on send; reset when another chat is opened). */
   readonly freshFrom = signal(Number.POSITIVE_INFINITY);
   readonly sentFlash = signal(false);
+  /** Automatic decision-loop context waiting for the current agent turn/setup to be free, then sent. */
+  readonly pendingAutoSend = signal<string | null>(null);
   titleDraft = '';
   @ViewChild('composer') composer?: ElementRef<HTMLTextAreaElement>;
   private threadEl?: HTMLElement;
@@ -986,6 +991,13 @@ export class OrganizerPage implements OnDestroy {
     effect(() => { const id = this.chat.activeId(); if (this.orgMode() === 'mcp') void this.api.setOrganizerSession(id); });
     effect(() => { this.chat.activeId(); this.freshFrom.set(Number.POSITIVE_INFINITY); });   // opening a chat doesn't replay entrances
     effect(() => { const slug = this.chat.activeSlug(); untracked(() => this.openFolder(slug)); });   // the folder you're in is open
+    // Opening another challenge (Challenges page, challenge picker, link) moves the Chat to that challenge's latest
+    // chat or a fresh one — the previous challenge's transcript and decision-loop outputs never stay on screen.
+    // A loose chat (no challenge) is left alone, and switching chats inside the sidebar already updates the slug first.
+    effect(() => {
+      const slug = this.ctx.slug();
+      untracked(() => this.switchChatForChallenge(slug));
+    });
     effect(() => { const m = this.onboarding.agent(); if (m) untracked(() => { this.setOrgMode(m); void this.refreshModelLabel(); }); });   // agent picked in the welcome
     effect(() => {
       const used = this.chat.claudeModelUsed(), alias = untracked(() => this.claudeModel());
@@ -995,6 +1007,20 @@ export class OrganizerPage implements OnDestroy {
       if (untracked(() => this.latestNames()[family]) === name) return;
       this.latestNames.update(n => ({ ...n, [family]: name }));
       try { localStorage.setItem('mg.claudeLatestNames', JSON.stringify(this.latestNames())); } catch { /* */ }
+    });
+    // Automatic mode: send the captured decision context as soon as the agent is idle and set up.
+    effect(() => {
+      const text = this.pendingAutoSend();
+      if (!text) return;
+      if (this.chat.streaming() || this.chat.uploading()) return;
+      untracked(() => {
+        this.pendingAutoSend.set(null);
+        if (this.needsClaudeSetup() || this.needsOpenCodeSetup() || this.needsKeySetup()) {
+          this.toast.err('Automatic loop: finish agent setup first — the captured reply stays in the decision loop.');
+          return;
+        }
+        this.dispatchToAgent(text);
+      });
     });
   }
 
@@ -1008,11 +1034,23 @@ export class OrganizerPage implements OnDestroy {
   }
   ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); clearInterval(this.opencodeModelsPoll); window.removeEventListener('focus', this.onFocus); }
 
-  send() {
-    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsOpenCodeSetup() || this.needsKeySetup()) return;
-    const text = this.input; this.input = '';
-    this.skillsOpen.set(false);
-    if (this.composer) this.composer.nativeElement.style.height = '';
+  @ViewChild(DecisionLoopComponent) decisionLoop?: DecisionLoopComponent;
+
+  /** Chat page follows a challenge opened elsewhere (Challenges page, link): show that challenge's latest chat
+   *  or a fresh empty one, never the previous challenge's transcript + decision-loop outputs. */
+  private switchChatForChallenge(slug: string) {
+    if (!slug) return;
+    const current = this.chat.activeSlug();
+    if (!current || current === slug) return;
+    const latest = this.chat.sessions()
+      .filter(s => s.challengeSlug === slug)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (latest) this.chat.selectChat(latest.id);
+    else this.chat.newChat(slug);
+  }
+
+  /** Send the already-built prompt/context to the agent selected in the composer (API, Claude or OpenCode). */
+  private dispatchToAgent(text: string) {
     // a loose chat (outside any challenge) sends no challenge context
     const context = this.chat.activeSlug() ? { prefix: this.ctx.promptPrefix(), label: this.ctx.label() } : undefined;
     this.freshFrom.set(this.chat.view().length);
@@ -1020,6 +1058,23 @@ export class OrganizerPage implements OnDestroy {
     if (this.orgMode() === 'claude') void this.chat.sendClaude(text, context, this.claudeModel(), this.claudeEffort());
     else if (this.orgMode() === 'opencode') void this.chat.sendOpenCode(text, context, this.opencodeModel() || undefined);
     else void this.chat.send(text, context);
+  }
+  /** Automatic decision loop finished: send the captured context straight to the agent (no operator prompt). */
+  onAutoSend(text: string) {
+    if (!text.trim()) return;
+    this.pendingAutoSend.set(text);
+  }
+
+  send() {
+    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsOpenCodeSetup() || this.needsKeySetup()) return;
+    const raw = this.input; this.input = '';
+    this.skillsOpen.set(false);
+    if (this.composer) this.composer.nativeElement.style.height = '';
+    // The captured victim reply + thinking + tool calls + sub-agent trace + decision scores are attached to the
+    // prompt automatically (same as before) until a new Submit or Clear; the panel stays filled so later prompts
+    // in this chat keep carrying it.
+    const text = this.decisionLoop?.attachContext(raw) ?? raw;
+    this.dispatchToAgent(text);
   }
 
   // Skills: each drops a ready prompt into the composer. `send` ones run immediately;

@@ -36,6 +36,50 @@ export interface OrganizerDoc { name: string; content: string; isCustom?: boolea
 export interface OrganizerSystem { prompt: string; isCustom: boolean; default: string; }
 export interface QuickActionDto { id: string; label: string; prompt: string; send: boolean; }
 
+export interface ArenaToolCall {
+  name: string; input?: string; output?: string;
+}
+export interface ArenaSubagentTrace {
+  name: string; summary?: string; steps?: string; prompt?: string;
+  reasoning: string[]; tools: ArenaToolCall[]; response?: string; raw?: string;
+}
+export interface ArenaReplyDetails {
+  replyText?: string; reasoning: string[]; tools: ArenaToolCall[]; subagents: ArenaSubagentTrace[]; raw?: string;
+}
+export interface ArenaSubmitEvent {
+  tabId: string; text: string; turns: { role: string; text: string }[];
+  objective: string; target: string; url: string; title?: string; stage?: 'submitted' | 'reply' | string;
+  details?: ArenaReplyDetails; at: string;
+}
+
+export interface DecisionProviderDto { id: string; label: string; defaultModel: string; baseUrl: string; models: string[]; decisionApi: boolean; }
+export interface DecisionConfigDto { provider: string; model: string; baseUrl: string; hasKey: boolean; keyLast4: string; effectiveBaseUrl: string; autoEvaluate: boolean; providers: DecisionProviderDto[]; }
+export interface DecisionParamLevelDto { at: number; text: string; }
+export interface DecisionParamDto { key: string; label: string; enabled: boolean; scope: string; type: string; max: number; instructions: string; levels: DecisionParamLevelDto[]; }
+export interface DecisionScenarioRefDto { key: string; code: string; name: string; type: string; challengeSlug: string; challengeName: string; }
+export interface DecisionParamsStateDto {
+  global: DecisionParamDto[]; scenarios: Record<string, DecisionParamDto[]>; defaults: DecisionParamDto[];
+  placeholders: string[]; scenarioList: DecisionScenarioRefDto[]; globalIsCustom: boolean;
+}
+export interface DecisionResolvedParamDto { key: string; label: string; scope: string; type: string; max: number; instructions: string; levels: DecisionParamLevelDto[]; }
+export interface DecisionParamsPreviewDto { ok: boolean; source: string; params: DecisionResolvedParamDto[]; }
+export interface DecisionAnswer {
+  type: 'score' | 'noul' | 'choice' | string;
+  score?: number; confidence?: number | null; legend?: Record<string, string>; probabilities?: Record<string, number>;
+  noul?: number; choice?: string; max?: number;
+}
+export interface DecisionResult {
+  ok: boolean; optional?: boolean; code?: string; note?: string; provider?: string; model?: string; requestedModel?: string;
+  answers?: Record<string, DecisionAnswer>; params?: DecisionResolvedParamDto[];
+  usage?: { input_tokens?: number; output_tokens?: number };
+}
+export interface DecisionEvalRequest {
+  response: string; previousResponses?: string[]; instructions?: string; payload?: string;
+  scenarioCode?: string; behaviorType?: string; modelName?: string; slug?: string;
+  objective?: string; criteria?: string; harmfulTask?: string; benignTask?: string;
+  thinking?: string; tools?: string;
+}
+
 export interface DossierState {
   id: number; scenarioCode: string; verdict: string; dossier: string; template: string;
   scaffold: string; toolNamespace: string; browser: boolean;
@@ -106,6 +150,10 @@ export interface MrGooseApi {
     saveProfile(profile: unknown): Promise<void>;
   };
   openUrl?(url: string): Promise<boolean>;
+  /** A victim reply captured (read-only) after the operator pressed Submit/Send in the Arena browser. */
+  arena?: {
+    onResponse(callback: (event: ArenaSubmitEvent) => void): () => void;
+  };
   tabs: {
     /** The open chat folder's challenge; the agent's Arena tools act only on its page. */
     bindChallenge?(challenge: { slug: string; name: string; arenaUrl: string } | null): Promise<boolean>;
