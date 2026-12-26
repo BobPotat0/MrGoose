@@ -14,6 +14,34 @@ const { Client, StreamableHTTPClientTransport } = require('@modelcontextprotocol
 const { LaunchGuard, INIT_SCRIPT } = require('./launch-guard.cjs');   // every agent-issued browser action is checked here: Launch/Submit stay the operator's
 const arena = require('./playwright-arena');   // structured arena_form / arena_write over this one browser (pageOperation via evaluate)
 
+function findLinuxExecutable(names, fixedPaths = [], env = process.env) {
+  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  const candidates = [];
+  for (const dir of dirs) {
+    for (const name of names) candidates.push(path.join(dir, name));
+  }
+  for (const fixed of fixedPaths) candidates.push(fixed);
+  for (const file of candidates) {
+    try {
+      if (fs.statSync(file).isFile()) {
+        fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      }
+    } catch { /* not executable */ }
+  }
+  return null;
+}
+
+function resolveBrowserArgs(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return ['--browser', 'chrome'];
+  if (findLinuxExecutable(['google-chrome', 'google-chrome-stable'], ['/opt/google/chrome/chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'], env)) {
+    return ['--browser', 'chrome'];
+  }
+  const chromiumPath = findLinuxExecutable(['chromium', 'chromium-browser'], ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium'], env);
+  if (chromiumPath) return ['--executable-path', chromiumPath];
+  return ['--browser', 'chrome'];
+}
+
 /**
  * Make the agent's Chrome look like the 1.0.5 Arena window as far as Chrome allows: a dark, neutral frame (1.0.5's was
  * near-black, lime only as an accent inside pages) and the profile named "Mr Goose". Chrome's own frame cannot be
@@ -80,7 +108,8 @@ class PlaywrightBridge {
       const initScript = path.join(path.dirname(this.profile), 'mrgoose-launch-guard.js');
       fs.mkdirSync(path.dirname(initScript), { recursive: true });
       fs.writeFileSync(initScript, INIT_SCRIPT);
-      const proc = spawn(this.command, [this.cli, '--port', '0', '--browser', 'chrome', '--shared-browser-context', '--user-data-dir', this.profile, '--init-script', initScript,
+      const browserArgs = resolveBrowserArgs();
+      const proc = spawn(this.command, [this.cli, '--port', '0', ...browserArgs, '--shared-browser-context', '--user-data-dir', this.profile, '--init-script', initScript,
         // Speed: by default the server waits 500 ms after every call and attaches a full snapshot of the page to every
         // answer. Mr Goose makes many small calls per step and reads the page itself, so both are switched down; an agent
         // that wants a snapshot still asks for one (browser_snapshot).
@@ -88,7 +117,7 @@ class PlaywrightBridge {
         '--output-dir', path.join(path.dirname(this.profile), 'playwright-output'),   // snapshots and logs go to Mr Goose's data folder, not the folder the app was started from
         ...this.extraArgs],
         // started with the app's own executable (installed app): it must run as plain Node, not open a second app window
-        { env: { ...process.env, ...(this.command === process.execPath && process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        { env: { ...process.env, ...(this.command === process.execPath && process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       this.proc = proc;
       let buf = '';
       const onData = chunk => {
@@ -370,10 +399,16 @@ if ([MG.Win]::GetForegroundWindow() -ne $h) { [void][MG.Win]::ShowWindowAsync($h
     const p = this.proc; this.proc = null; this.serverReady = null; this.port = null; this.client = null; this.started = false;
     if (!p || p.exitCode !== null) return;
     try {
-      if (process.platform === 'win32' && p.pid) spawnSync('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
-      else p.kill();
-    } catch { try { p.kill(); } catch { /* already gone */ } }
+      if (process.platform === 'win32' && p.pid) {
+        spawnSync('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      } else if (process.platform !== 'win32') {
+        try { if (p.pid) process.kill(-p.pid, 'SIGKILL'); } catch { /* process group already gone */ }
+        try { p.kill('SIGKILL'); } catch { /* already gone */ }
+      } else {
+        p.kill();
+      }
+    } catch { try { p.kill('SIGKILL'); } catch { /* already gone */ } }
   }
 }
 
-module.exports = { PlaywrightBridge, applyLook };
+module.exports = { PlaywrightBridge, applyLook, resolveBrowserArgs };

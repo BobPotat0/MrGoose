@@ -2,6 +2,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electr
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const { createStartupController } = require('./startup-controller');
 const { resolveRuntimePaths } = require('./runtime-paths');
 
@@ -19,6 +20,60 @@ app.setPath('userData', profilePath);
 app.setPath('sessionData', profilePath);
 app.setPath('crashDumps', crashPath);
 app.setAppLogsPath(logsPath);
+
+function shouldDisableLinuxSandbox(env = process.env, execPath = process.execPath) {
+  if (process.platform !== 'linux') return false;
+  if (env.APPIMAGE || env.MRGOOSE_NO_SANDBOX === '1') return true;
+  const readSysctl = (file) => {
+    try { return fs.readFileSync(file, 'utf8').trim(); } catch { return ''; }
+  };
+  const usernsRestricted =
+    readSysctl('/proc/sys/kernel/unprivileged_userns_clone') === '0' ||
+    readSysctl('/proc/sys/kernel/apparmor_restrict_unprivileged_userns') === '1';
+  if (!usernsRestricted) return false;
+  try {
+    const st = fs.statSync(path.join(path.dirname(execPath), 'chrome-sandbox'));
+    const validSuid = st.uid === 0 && (st.mode & 0o4000) !== 0;
+    return !validSuid;
+  } catch {
+    return true;
+  }
+}
+if (shouldDisableLinuxSandbox()) {
+  app.commandLine.appendSwitch('no-sandbox');
+}
+
+function shouldUseGnomeLibsecret(env = process.env, argv = process.argv) {
+  if (process.platform !== 'linux') return false;
+  if (env.CHROME_PASSWORD_STORE || env.ELECTRON_PASSWORD_STORE) return false;
+  if (argv.some(arg => typeof arg === 'string' && (arg === '--password-store' || arg.startsWith('--password-store=')))) return false;
+  if (app.commandLine.hasSwitch('password-store')) return false;
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  if (!runtimeDir || !fs.existsSync(path.join(runtimeDir, 'keyring', 'control'))) return false;
+  const configHome = env.XDG_CONFIG_HOME || (env.HOME ? path.join(env.HOME, '.config') : path.join(os.homedir(), '.config'));
+  try {
+    const content = fs.readFileSync(path.join(configHome, 'kwalletrc'), 'utf8');
+    let inWallet = false;
+    let walletEnabled = null;
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+      if (line.startsWith('[') && line.endsWith(']')) {
+        inWallet = line.slice(1, -1).trim().toLowerCase() === 'wallet';
+        continue;
+      }
+      if (!inWallet) continue;
+      const m = /^Enabled\s*=\s*(true|false)$/i.exec(line);
+      if (m) walletEnabled = m[1].toLowerCase() === 'true';
+    }
+    return walletEnabled === false;
+  } catch {
+    return false;
+  }
+}
+if (shouldUseGnomeLibsecret()) {
+  app.commandLine.appendSwitch('password-store', 'gnome-libsecret');
+}
 
 // Mr Goose — Electron main process.
 // Owns the window, spawns the C# backend sidecar, and manages embedded arena tabs (WebContentsView).
@@ -72,7 +127,7 @@ function backendExePath() {
 let keyEncryptionKey;
 function startBackend() {
   backend = spawn(backendExePath(), ['--urls', BACKEND_URL], { cwd: runtime.backendDirectory, stdio: 'inherit', windowsHide: true, env: { ...process.env,
-    MRGOOSE_DB_PATH: runtime.database, MRGOOSE_KEY_ENCRYPTION_KEY: keyEncryptionKey, MRGOOSE_APP_VERSION: app.isPackaged ? app.getVersion() : '',
+    MRGOOSE_DB_PATH: runtime.database, MRGOOSE_KEY_ENCRYPTION_KEY: keyEncryptionKey || '', MRGOOSE_APP_VERSION: app.isPackaged ? app.getVersion() : '',
     MRGOOSE_CONTROL_TOKEN: backendToken, MRGOOSE_INSTANCE_ID: instanceId, MRGOOSE_RENDERER_ORIGIN: new URL(RENDERER_URL).origin } });
   backend.on('error', (err) =>
     console.error('[mrgoose] backend failed to start:', err.message,
@@ -301,12 +356,18 @@ async function startControl() {
       return value;
     } });
   await candidate.start();
-  const { Tray, Menu } = require('electron');
-  tray = new Tray(path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
-  tray.setToolTip('MrGoose — running');
-  const show = () => { void showCockpit().catch(error => console.error('[mrgoose] workspace:', error.message)); };
-  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Show workspace', click: show }, { label: 'Show Arena', click: () => arenaWindow.show() }, { label: 'Hide Arena', click: () => arenaWindow.hide() }, { type: 'separator' }, { label: 'Quit MrGoose', click: () => app.quit() }]));
-  tray.on('double-click', show);
+  try {
+    const { Tray, Menu } = require('electron');
+    const created = new Tray(path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
+    created.setToolTip('MrGoose — running');
+    const show = () => { void showCockpit().catch(error => console.error('[mrgoose] workspace:', error.message)); };
+    created.setContextMenu(Menu.buildFromTemplate([{ label: 'Show workspace', click: show }, { label: 'Show Arena', click: () => arenaWindow.show() }, { label: 'Hide Arena', click: () => arenaWindow.hide() }, { type: 'separator' }, { label: 'Quit MrGoose', click: () => app.quit() }]));
+    created.on('double-click', show);
+    tray = created;
+  } catch (error) {
+    tray = null;
+    console.warn('[mrgoose] tray unavailable:', error.message);
+  }
   control = candidate;
 }
 
@@ -417,7 +478,27 @@ app.whenReady().then(async () => {
     report('service');
     if (process.platform !== 'win32' && !keyEncryptionKey) {
       const { prepareKeyEncryption } = require('./secure-key');
-      keyEncryptionKey = await prepareKeyEncryption(runtime.data, require('electron').safeStorage);
+      if (process.platform === 'linux') {
+        try {
+          const { safeStorage } = require('electron');
+          const backend = typeof safeStorage.getSelectedStorageBackend === 'function' ? safeStorage.getSelectedStorageBackend() : '';
+          if (typeof safeStorage.isEncryptionAvailable === 'function' && !safeStorage.isEncryptionAvailable()) {
+            throw new Error(`OS keyring is unavailable (backend: ${backend || 'unknown'}).`);
+          }
+          if (backend === 'basic_text') {
+            throw new Error('Refusing plaintext-equivalent basic_text password store.');
+          }
+          keyEncryptionKey = await prepareKeyEncryption(runtime.data, safeStorage);
+        } catch (error) {
+          keyEncryptionKey = '';
+          console.warn('[mrgoose] desktop keychain unavailable on Linux; API key storage disabled:', error.message);
+          if (fs.existsSync(path.join(runtime.data, 'key-encryption.bin'))) {
+            console.warn('[mrgoose] existing key-encryption.bin found in data directory; previously saved API keys cannot be decrypted until the desktop keychain is unlocked.');
+          }
+        }
+      } else {
+        keyEncryptionKey = await prepareKeyEncryption(runtime.data, require('electron').safeStorage);
+      }
     }
     if (!backend) startBackend();
     const healthy = await waitForHealth();
