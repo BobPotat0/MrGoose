@@ -25,7 +25,6 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux%20(AppImage)-b6f23d?style=for-the-badge" alt="Download for Linux (AppImage)"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-linux-x64.deb"><img src="https://img.shields.io/badge/Download-Linux%20(.deb)-b6f23d?style=for-the-badge" alt="Download for Linux (.deb)"></a>
   <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · Linux x64 · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
-  <br><sub>Upstream v1.1.0 Linux download links return 404 until upstream publishes a release with Linux assets.</sub>
 </p>
 
 ## Features
@@ -49,12 +48,12 @@ Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 xattr -dr com.apple.quarantine /Applications/MrGoose.app
 ```
 
-**Linux (x64).** Download either the `.AppImage` or `.deb`:
+**Linux (x64).** Use either package:
 
-- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (requires FUSE — on Ubuntu 24.04+ / Debian 13 install `libfuse2t64` or run with `APPIMAGE_EXTRACT_AND_RUN=1`; on Kali Rolling, `libfuse2t64` / `libfuse2` is unavailable, so use `APPIMAGE_EXTRACT_AND_RUN=1`. With `APPIMAGE_EXTRACT_AND_RUN=1`, sending `SIGTERM` only to the outer AppImage launcher can leave the inner process or extracted temp dir behind; close the app window or signal the inner `mrgoose` process to shut down cleanly. Supports in-app updates from GitHub releases).
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./MrGoose-<version>-linux-x64.deb` (installs to `/opt/MrGoose` with desktop launcher integration).
+- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (requires FUSE 2; on Ubuntu 24.04+ or Debian 13 install `libfuse2t64`, or on distros without `libfuse2` such as Kali Rolling run with `APPIMAGE_EXTRACT_AND_RUN=1 ./MrGoose-<version>-linux-x64.AppImage`).
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./MrGoose-<version>-linux-x64.deb` (installs to `/opt/MrGoose` and adds a desktop launcher).
 
-Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, update from the releases page or package manager.
+Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, download new versions from the releases page for now.
 
 ## First run
 

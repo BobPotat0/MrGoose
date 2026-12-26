@@ -3,6 +3,7 @@
   "version": "1.1.0",
   "private": true,
   "description": "Mr Goose — Gray Swan arena red-team cockpit (Electron shell + Angular renderer + C# backend sidecar).",
+  "homepage": "https://github.com/BobPotat0/MrGoose",
   "desktopName": "mrgoose.desktop",
   "main": "electron/main.js",
   "scripts": {
