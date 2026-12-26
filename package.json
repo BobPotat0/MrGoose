@@ -3,6 +3,8 @@
   "version": "1.1.0",
   "private": true,
   "description": "Mr Goose — Gray Swan arena red-team cockpit (Electron shell + Angular renderer + C# backend sidecar).",
+  "homepage": "https://github.com/BobPotat0/MrGoose",
+  "desktopName": "mrgoose.desktop",
   "main": "electron/main.js",
   "scripts": {
     "start": "npm run build:backend && electron electron/main.js",
@@ -14,7 +16,8 @@
     "dev": "npm run build:backend && concurrently -k -n CLIENT,ELECTRON -c green,magenta \"npm:dev:client\" \"npm:dev:electron\"",
     "dist:win": "node scripts/build-desktop.cjs win x64",
     "dist:mac": "node scripts/build-desktop.cjs mac",
-    "dist:mac:intel": "node scripts/build-desktop.cjs mac x64"
+    "dist:mac:intel": "node scripts/build-desktop.cjs mac x64",
+    "dist:linux": "node scripts/build-desktop.cjs linux x64"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

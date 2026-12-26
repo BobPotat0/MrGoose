@@ -1,6 +1,22 @@
 name: Desktop packages
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Platform(s) to build'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - linux
+          - win
+          - mac
+      release_tag:
+        description: 'Optional release tag (e.g. v1.1.0) to attach built installers to; leave empty for artifact-only build'
+        required: false
+        default: ''
+        type: string
   push:
     branches: ['codex/desktop-distribution']
     tags: ['v*']
@@ -13,17 +29,13 @@ jobs:
   package:
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: win
-            arch: x64
-          - os: macos-15
-            platform: mac
-            arch: arm64
-          - os: macos-15-intel
-            platform: mac
-            arch: x64
+      matrix: >-
+        ${{ fromJSON(
+          github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'linux' && '{"include":[{"os":"ubuntu-latest","platform":"linux","arch":"x64"}]}'
+          || github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'win' && '{"include":[{"os":"windows-latest","platform":"win","arch":"x64"}]}'
+          || github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'mac' && '{"include":[{"os":"macos-15","platform":"mac","arch":"arm64"},{"os":"macos-15-intel","platform":"mac","arch":"x64"}]}'
+          || '{"include":[{"os":"windows-latest","platform":"win","arch":"x64"},{"os":"macos-15","platform":"mac","arch":"arm64"},{"os":"macos-15-intel","platform":"mac","arch":"x64"},{"os":"ubuntu-latest","platform":"linux","arch":"x64"}]}'
+        ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -42,7 +54,16 @@ jobs:
       - name: Verify runner architecture
         run: node -e "if(process.arch!=='${{ matrix.arch }}') throw Error('Runner architecture does not match the package')"
       - name: Validate release tag
-        run: node -e "if(process.env.GITHUB_REF_TYPE==='tag' && process.env.GITHUB_REF_NAME!=='v'+require('./package.json').version) throw Error('Release tag must match package.json version')"
+        env:
+          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}
+        run: |
+          node -e "
+            const tag = process.env.TARGET_TAG || '';
+            if (!tag) process.exit(0);
+            if (!/^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(tag)) throw Error('Invalid release tag format: ' + tag);
+            const expected = 'v' + require('./package.json').version;
+            if (tag !== expected) throw Error('Release tag (' + tag + ') must match package.json version (' + expected + ')');
+          "
       - run: npm --prefix client ci
       - name: Build package (never publishes)
         run: node scripts/build-desktop.cjs ${{ matrix.platform }} ${{ matrix.arch }}
@@ -57,24 +78,46 @@ jobs:
         if: matrix.platform == 'mac'
         run: codesign --verify --deep --strict --verbose=2 release/mac*/MrGoose.app
       - name: Attach the installers to the release
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         shell: bash
-        run: |
-          notes="docs/release-notes/$GITHUB_REF_NAME.md"
-          [ -f "$notes" ] || { echo "Download the installer for your system below." > notes.md; notes=notes.md; }
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Mr Goose $GITHUB_REF_NAME" \
-            --notes-file "$notes" \
-            || gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null
-          if [ "${{ matrix.platform }}" = win ]; then files="release/*.exe release/*.exe.blockmap release/latest.yml"; else files="release/*.dmg"; fi
-          gh release upload "$GITHUB_REF_NAME" $files --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+        run: |
+          notes="docs/release-notes/$TARGET_TAG.md"
+          [ -f "$notes" ] || { echo "Download the installer for your system below." > notes.md; notes=notes.md; }
+          gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" --title "Mr Goose $TARGET_TAG" --notes-file "$notes" \
+            || gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+          case "$MATRIX_PLATFORM" in
+            win)
+              files="release/*.exe release/*.exe.blockmap release/latest.yml"
+              ;;
+            mac)
+              files="release/*.dmg"
+              ;;
+            linux)
+              files=""
+              for f in release/*.AppImage release/*.deb release/*.blockmap release/latest-linux.yml; do
+                [ -e "$f" ] && files="$files $f"
+              done
+              [ -n "$files" ] || { echo "No Linux release files found"; exit 1; }
+              ;;
+            *)
+              echo "Unsupported platform: $MATRIX_PLATFORM"
+              exit 1
+              ;;
+          esac
+          gh release upload "$TARGET_TAG" $files --clobber --repo "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@v4
         with:
           name: MrGoose-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
             release/*.exe
             release/*.dmg
+            release/*.AppImage
+            release/*.deb
             release/*.zip
             release/*.yml
             release/*.blockmap

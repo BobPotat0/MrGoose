@@ -22,7 +22,9 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
-  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux%20(AppImage)-b6f23d?style=for-the-badge" alt="Download for Linux (AppImage)"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-linux-x64.deb"><img src="https://img.shields.io/badge/Download-Linux%20(.deb)-b6f23d?style=for-the-badge" alt="Download for Linux (.deb)"></a>
+  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · Linux x64 · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
 </p>
 
 ## Features
@@ -46,7 +48,12 @@ Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 xattr -dr com.apple.quarantine /Applications/MrGoose.app
 ```
 
-Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS, download new versions from the releases page for now.
+**Linux (x64).** Use either package:
+
+- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (requires FUSE 2; on Ubuntu 24.04+ or Debian 13 install `libfuse2t64`, or on distros without `libfuse2` such as Kali Rolling run with `APPIMAGE_EXTRACT_AND_RUN=1 ./MrGoose-<version>-linux-x64.AppImage`).
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./MrGoose-<version>-linux-x64.deb` (installs to `/opt/MrGoose` and adds a desktop launcher).
+
+Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, download new versions from the releases page for now.
 
 ## First run
 
@@ -89,9 +96,10 @@ Mr Goose can also be driven by an external agent such as Claude Desktop. With th
 | | Where |
 | --- | --- |
 | Installed app (Windows) | `%APPDATA%\MrGoose` |
+| Installed app (Linux) | `~/.config/MrGoose` (`$XDG_CONFIG_HOME/MrGoose`) |
 | Running from source | `data/` in the checkout |
 
-The uninstaller keeps your data. Back up the whole folder to move to another PC. Saved keys are protected by Windows and may need to be entered again there.
+The uninstaller keeps your data. Back up the whole folder to move to another PC. Saved keys are protected by your OS keychain or Windows DPAPI and may need to be entered again there.
 
 </details>
 
@@ -116,12 +124,14 @@ npm start
 
 ```sh
 npm run dist:win
+# or on Linux x64:
+npm run dist:linux
 ```
 
-The installer, its `.blockmap` and `latest.yml` are written to `release/`. To publish:
+The platform packages, `.blockmap` files and update feed metadata (`latest.yml` / `latest-linux.yml`) are written to `release/`. To publish:
 
 1. Raise `version` in `package.json`.
-2. Create a GitHub release tagged `v<version>` and attach the three Windows files. Pushing the tag builds the Mac apps and attaches their `.dmg` files.
+2. Push the tag `v<version>`. The `desktop-build` workflow builds Windows (`.exe`, `.blockmap`, `latest.yml`), macOS (`.dmg`), and Linux x64 (`.AppImage`, `.deb`, `.blockmap`, `latest-linux.yml`) and attaches them to the GitHub release for that tag (or attach manually after creating the release).
 3. Update the version in the download links at the top of this README.
 
 Installed apps update from it automatically. See [Desktop distribution](docs/DISTRIBUTION.md).

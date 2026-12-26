@@ -13,6 +13,25 @@ const os = require('node:os');
 const path = require('node:path');
 
 const SERVER = 'mrgoose';
+const LINUX_TERMINALS = ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'xterm'];
+
+function findLinuxTerminal(env = process.env, fallbackDirs = ['/usr/bin', '/bin', '/usr/local/bin']) {
+  const pathDirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dirs of [pathDirs, fallbackDirs]) {
+    for (const name of LINUX_TERMINALS) {
+      for (const dir of dirs) {
+        const candidate = path.join(dir, name);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return { name, path: candidate };
+          }
+        } catch { /* not executable */ }
+      }
+    }
+  }
+  return null;
+}
 const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/;
 const REQUEST_ID = /^[A-Za-z0-9-]{8,64}$/;
 const MAX_PROMPT = 200_000;
@@ -166,7 +185,7 @@ class ClaudeBridge {
    * @param {(event:object) => void} o.emit  event sink (the cockpit window)
    */
   constructor({ directory, mcpServer, emit, find, boundUrl, onTurnStart = () => {}, onTurnEnd = () => {}, spawnImpl = spawn, execFileImpl = execFile, platform = process.platform, env = process.env }) {
-    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform });
+    Object.assign(this, { directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env });
     // MRGOOSE_CLAUDE_PATH wins; then the location the operator picked in the app; then PATH and the usual folders.
     this.find = find ?? (() => (env.MRGOOSE_CLAUDE_PATH ? findClaude({ env }) : this.chosenPath() || findClaude({ env })));
     this.running = new Map();
@@ -209,7 +228,7 @@ class ClaudeBridge {
 
   /** Claude's environment: this app's env minus ANTHROPIC_API_KEY, so the operator's own Claude login is used. */
   childEnv() {
-    const env = { ...process.env };
+    const env = { ...(this.env || process.env) };
     delete env.ANTHROPIC_API_KEY;
     delete env.ELECTRON_RUN_AS_NODE;
     // a delete waits for the operator's click (up to 10 minutes): give MCP tool calls that long
@@ -348,10 +367,17 @@ class ClaudeBridge {
     try {
       if (win) run('powershell.exe', ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]);
       else if (this.platform === 'darwin') run('osascript', ['-e', `tell application "Terminal" to do script "sh '${script.replace(/'/g, '')}'"`, '-e', 'tell application "Terminal" to activate']);
-      else run('x-terminal-emulator', ['-e', 'sh', script]);
+      else {
+        const terminal = findLinuxTerminal(this.env || process.env);
+        if (!terminal) {
+          return { ok: false, code: 'SPAWN_FAILED', message: `No supported terminal emulator was found (tried ${LINUX_TERMINALS.join(', ')}).` };
+        }
+        const args = terminal.name === 'gnome-terminal' ? ['--', 'sh', script] : ['-e', 'sh', script];
+        run(terminal.path, args);
+      }
     } catch (error) { return { ok: false, code: 'SPAWN_FAILED', message: String(error.message).slice(0, 200) }; }
     return { ok: true };
   }
 }
 
-module.exports = { ClaudeBridge, createParser, buildArgs, findClaude, candidates, toolDetail, BRIEF, SERVER };
+module.exports = { ClaudeBridge, createParser, buildArgs, findClaude, candidates, toolDetail, BRIEF, SERVER, findLinuxTerminal };
