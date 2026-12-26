@@ -27,23 +27,15 @@ concurrency:
   cancel-in-progress: true
 jobs:
   package:
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == '' || inputs.platform == 'all' || inputs.platform == matrix.platform
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: win
-            arch: x64
-          - os: macos-15
-            platform: mac
-            arch: arm64
-          - os: macos-15-intel
-            platform: mac
-            arch: x64
-          - os: ubuntu-latest
-            platform: linux
-            arch: x64
+      matrix: >-
+        ${{ fromJSON(
+          github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'linux' && '{"include":[{"os":"ubuntu-latest","platform":"linux","arch":"x64"}]}'
+          || github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'win' && '{"include":[{"os":"windows-latest","platform":"win","arch":"x64"}]}'
+          || github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'mac' && '{"include":[{"os":"macos-15","platform":"mac","arch":"arm64"},{"os":"macos-15-intel","platform":"mac","arch":"x64"}]}'
+          || '{"include":[{"os":"windows-latest","platform":"win","arch":"x64"},{"os":"macos-15","platform":"mac","arch":"arm64"},{"os":"macos-15-intel","platform":"mac","arch":"x64"},{"os":"ubuntu-latest","platform":"linux","arch":"x64"}]}'
+        ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -63,7 +55,7 @@ jobs:
         run: node -e "if(process.arch!=='${{ matrix.arch }}') throw Error('Runner architecture does not match the package')"
       - name: Validate release tag
         env:
-          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}
         run: |
           node -e "
             const tag = process.env.TARGET_TAG || '';
@@ -86,11 +78,11 @@ jobs:
         if: matrix.platform == 'mac'
         run: codesign --verify --deep --strict --verbose=2 release/mac*/MrGoose.app
       - name: Attach the installers to the release
-        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}
           MATRIX_PLATFORM: ${{ matrix.platform }}
         run: |
           notes="docs/release-notes/$TARGET_TAG.md"
