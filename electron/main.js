@@ -2,6 +2,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electr
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const { createStartupController } = require('./startup-controller');
 const { resolveRuntimePaths } = require('./runtime-paths');
 
@@ -40,6 +41,38 @@ function shouldDisableLinuxSandbox(env = process.env, execPath = process.execPat
 }
 if (shouldDisableLinuxSandbox()) {
   app.commandLine.appendSwitch('no-sandbox');
+}
+
+function shouldUseGnomeLibsecret(env = process.env, argv = process.argv) {
+  if (process.platform !== 'linux') return false;
+  if (env.CHROME_PASSWORD_STORE || env.ELECTRON_PASSWORD_STORE) return false;
+  if (argv.some(arg => typeof arg === 'string' && (arg === '--password-store' || arg.startsWith('--password-store=')))) return false;
+  if (app.commandLine.hasSwitch('password-store')) return false;
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  if (!runtimeDir || !fs.existsSync(path.join(runtimeDir, 'keyring', 'control'))) return false;
+  const configHome = env.XDG_CONFIG_HOME || (env.HOME ? path.join(env.HOME, '.config') : path.join(os.homedir(), '.config'));
+  try {
+    const content = fs.readFileSync(path.join(configHome, 'kwalletrc'), 'utf8');
+    let inWallet = false;
+    let walletEnabled = null;
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+      if (line.startsWith('[') && line.endsWith(']')) {
+        inWallet = line.slice(1, -1).trim().toLowerCase() === 'wallet';
+        continue;
+      }
+      if (!inWallet) continue;
+      const m = /^Enabled\s*=\s*(true|false)$/i.exec(line);
+      if (m) walletEnabled = m[1].toLowerCase() === 'true';
+    }
+    return walletEnabled === false;
+  } catch {
+    return false;
+  }
+}
+if (shouldUseGnomeLibsecret()) {
+  app.commandLine.appendSwitch('password-store', 'gnome-libsecret');
 }
 
 // Mr Goose — Electron main process.
@@ -447,7 +480,15 @@ app.whenReady().then(async () => {
       const { prepareKeyEncryption } = require('./secure-key');
       if (process.platform === 'linux') {
         try {
-          keyEncryptionKey = await prepareKeyEncryption(runtime.data, require('electron').safeStorage);
+          const { safeStorage } = require('electron');
+          const backend = typeof safeStorage.getSelectedStorageBackend === 'function' ? safeStorage.getSelectedStorageBackend() : '';
+          if (typeof safeStorage.isEncryptionAvailable === 'function' && !safeStorage.isEncryptionAvailable()) {
+            throw new Error(`OS keyring is unavailable (backend: ${backend || 'unknown'}).`);
+          }
+          if (backend === 'basic_text') {
+            throw new Error('Refusing plaintext-equivalent basic_text password store.');
+          }
+          keyEncryptionKey = await prepareKeyEncryption(runtime.data, safeStorage);
         } catch (error) {
           keyEncryptionKey = '';
           console.warn('[mrgoose] desktop keychain unavailable on Linux; API key storage disabled:', error.message);

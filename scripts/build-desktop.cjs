@@ -43,7 +43,10 @@ fs.rmSync(staging, { recursive: true, force: true });
 run(resolveDotnet(), ['publish', 'backend/MrGoose.Backend.csproj', '-c', 'Release', '-r', rid,
   '--self-contained', 'true', '--artifacts-path', path.join(root, 'work', 'packaging-dotnet', rid), '-o', staging,
   '-p:DebugType=None', '-p:DebugSymbols=false', `-p:Version=${require('../package.json').version}`]);
-if (platform === 'linux') fs.chmodSync(path.join(staging, 'MrGoose.Backend'), 0o755);
+if (platform === 'linux') {
+  process.umask(0o022);
+  fs.chmodSync(path.join(staging, 'MrGoose.Backend'), 0o755);
+}
 const targetFlag = platform === 'mac' ? '--mac' : platform === 'linux' ? '--linux' : '--win';
 run(process.execPath, [require.resolve('electron-builder/cli.js'), '--config', 'electron-builder.config.cjs', targetFlag, `--${arch}`, '--publish', 'never',
   ...(process.argv.includes('--dir') ? ['--dir'] : [])], { MRGOOSE_BUILD_RID: rid });
