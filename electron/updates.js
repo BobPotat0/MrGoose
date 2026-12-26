@@ -14,6 +14,10 @@ function createUpdater({ app, beforeInstall, getWindow, engine, onChange = () =>
         let percent = 0; const timer = setInterval(() => { percent += 20; if (percent >= 100) { clearInterval(timer); set({ ...sample, state: 'ready', message: 'Ready to restart.' }); } else set({ ...sample, state: 'downloading', percent }); }, 600);
         return state; } };
   }
+  if (app.isPackaged && process.platform === 'linux' && !env.APPIMAGE) {
+    state = { state: 'unavailable', message: 'Updates are available in AppImage builds or via your package manager.' };
+    return { status: () => state, check: async () => state, download: async () => state, install: async () => false };
+  }
   if (!app.isPackaged || !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) {
     return { status: () => state, check: async () => state, download: async () => state, install: async () => false };
   }

@@ -24,6 +24,9 @@ jobs:
           - os: macos-15-intel
             platform: mac
             arch: x64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -65,7 +68,25 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Mr Goose $GITHUB_REF_NAME" \
             --notes-file "$notes" \
             || gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null
-          if [ "${{ matrix.platform }}" = win ]; then files="release/*.exe release/*.exe.blockmap release/latest.yml"; else files="release/*.dmg"; fi
+          case "${{ matrix.platform }}" in
+            win)
+              files="release/*.exe release/*.exe.blockmap release/latest.yml"
+              ;;
+            mac)
+              files="release/*.dmg"
+              ;;
+            linux)
+              files=""
+              for f in release/*.AppImage release/*.deb release/*.blockmap release/latest-linux.yml; do
+                [ -e "$f" ] && files="$files $f"
+              done
+              [ -n "$files" ] || { echo "No Linux release files found"; exit 1; }
+              ;;
+            *)
+              echo "Unsupported platform: ${{ matrix.platform }}"
+              exit 1
+              ;;
+          esac
           gh release upload "$GITHUB_REF_NAME" $files --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,6 +96,8 @@ jobs:
           path: |
             release/*.exe
             release/*.dmg
+            release/*.AppImage
+            release/*.deb
             release/*.zip
             release/*.yml
             release/*.blockmap

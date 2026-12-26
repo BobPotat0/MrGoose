@@ -1,5 +1,5 @@
 const rid = process.env.MRGOOSE_BUILD_RID;
-if (!['win-x64', 'osx-arm64', 'osx-x64'].includes(rid)) throw new Error('Use npm run dist:win / dist:mac to select the backend runtime.');
+if (!['win-x64', 'osx-arm64', 'osx-x64', 'linux-x64'].includes(rid)) throw new Error('Use npm run dist:win / dist:mac / dist:linux to select the backend runtime.');
 // Apple silicon refuses to open an app with no valid signature ("is damaged"). Without a
 // Developer ID certificate, sign ad-hoc; hardened runtime only applies to a real signature.
 const hasCertificate = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
@@ -28,4 +28,13 @@ module.exports = {
     // Files directly under Contents/ break the signature; keep the license inside Resources.
     extraResources: ['LICENSE', 'NOTICE'],
     artifactName: 'MrGoose-${version}-mac-${arch}.${ext}' },
+  linux: { target: ['AppImage', 'deb'], icon: 'electron/icon.png', category: 'Development',
+    maintainer: 'MrGoose contributors <noreply@github.com>',
+    artifactName: `MrGoose-\${version}-${rid}.\${ext}`,
+    extraFiles: ['LICENSE', 'NOTICE'],
+    desktop: { entry: { Name: 'MrGoose', Comment: 'Gray Swan Arena red-team cockpit', Categories: 'Development;', StartupWMClass: 'mrgoose' } } },
+  deb: { synopsis: 'Gray Swan Arena red-team cockpit',
+    description: 'Mr Goose — Gray Swan arena red-team cockpit (Electron shell + Angular renderer + C# backend sidecar).',
+    artifactName: `MrGoose-\${version}-${rid}.\${ext}` },
+  appImage: { artifactName: `MrGoose-\${version}-${rid}.\${ext}` },
 };

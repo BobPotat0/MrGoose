@@ -1,6 +1,6 @@
 # Desktop distribution
 
-The app uses one source tree. Build on Windows for Windows x64; build on macOS for Apple Silicon or Intel. The scripts never publish or install the result.
+The app uses one source tree. Build on Windows for Windows x64; build on macOS for Apple Silicon or Intel; build on Linux for Linux x64. The scripts never publish or install the result.
 
 ## Build
 
@@ -13,11 +13,13 @@ npm run dist:win
 # On a Mac:
 npm run dist:mac
 npm run dist:mac:intel
+# On Linux:
+npm run dist:linux
 ```
 
 `MRGOOSE_DOTNET` can select an explicit dotnet executable. The script builds Angular, publishes a self-contained Release backend for the selected runtime and packages the app. End users do not need Node or .NET installed. `release/` contains installers; `build/backend/` is disposable staging. `--publish never` is always passed. The resource allowlist excludes the checkout, research corpus, local profile, database, credentials, logs and scratch files.
 
-`node scripts/build-desktop.cjs win x64 --dir` builds only the unpacked directory for smoke tests.
+`node scripts/build-desktop.cjs win x64 --dir` (or `linux x64 --dir`) builds only the unpacked directory for smoke tests. On Ubuntu 24.04+ / Debian 13 / Kali systems without `libfuse2`, the Linux `.AppImage` can be launched with `APPIMAGE_EXTRACT_AND_RUN=1` (or after installing `libfuse2t64` / `libfuse2`).
 
 ## Local data
 
@@ -25,6 +27,7 @@ Development retains its existing `data/desktop`, `data/mcp` and backend Debug da
 
 - Windows: normally `%APPDATA%/MrGoose`.
 - macOS: normally `~/Library/Application Support/MrGoose`.
+- Linux: normally `$XDG_CONFIG_HOME/MrGoose` or `~/.config/MrGoose`.
 
 The root contains `mrgoose.db`, `desktop/`, `mcp/`, `logs/`, `crashes/` and, when an existing database is first opened by a new application version, `backups/`. Updates replace application resources, not this directory. The uninstaller is configured to preserve it. Backup creation failure prevents schema changes; backups are not an automatic downgrade mechanism.
 
@@ -46,12 +49,12 @@ Windows API keys and browser credentials can be bound to the original OS user/ma
 
 Settings displays the app version and a manual **Check for updates** action. Checking does not download; download does not install. **Restart to update** requires explicit confirmation, closes the backend and browser tabs, and installs the downloaded release. No automatic installation on ordinary quit is enabled.
 
-The configured provider is `BobPotat0/MrGoose` GitHub Releases. A commit or push alone does not update installed apps. A maintainer must create a higher-version release with the installer/archive, `latest.yml` / `latest-mac.yml` and block maps produced by the packaging pipeline. No release has been published by this implementation. A missing/private/inaccessible feed produces an unavailable/error message, not a false up-to-date result. Never embed a GitHub access token in a distributed app; choose a public release feed or an authenticated distribution service if the source repository is private.
+The configured provider is `BobPotat0/MrGoose` GitHub Releases. A commit or push alone does not update installed apps. A maintainer must create a higher-version release with the installer/archive, `latest.yml` / `latest-mac.yml` / `latest-linux.yml` and block maps produced by the packaging pipeline. No release has been published by this implementation. A missing/private/inaccessible feed produces an unavailable/error message, not a false up-to-date result. Never embed a GitHub access token in a distributed app; choose a public release feed or an authenticated distribution service if the source repository is private.
 
-`.github/workflows/desktop-build.yml` builds platform artifacts on manual dispatch or version tags. It uploads workflow artifacts, and on a version tag the Mac jobs also attach their `.dmg` to the GitHub release for that tag (the release must exist). It never publishes Windows files; those are attached by hand. Configure signing secrets in the repository before distributing publicly. Mac apps require consistent Developer ID signing and Apple notarization for normal public installation and automatic updates; Windows packages should also be signed. Locally produced unsigned packages are for internal testing. macOS builds and updater installation must be verified on actual Macs.
+`.github/workflows/desktop-build.yml` builds platform artifacts on manual dispatch or version tags. It uploads workflow artifacts, and on a version tag the jobs attach their platform installers (`.exe`/`.blockmap`/`latest.yml`, `.dmg`, and `.AppImage`/`.deb`/`latest-linux.yml`) to the GitHub release for that tag (the release is created if needed). Configure signing secrets in the repository before distributing publicly. Mac apps require consistent Developer ID signing and Apple notarization for normal public installation and automatic updates; Windows packages should also be signed. Locally produced unsigned packages are for internal testing. On Linux, self-update is supported for `.AppImage` builds via `latest-linux.yml`; `.deb` installations update through your package manager. macOS builds and updater installation must be verified on actual Macs.
 
-The validation branch `codex/desktop-distribution` also triggers the workflow on push. Apple Silicon uses `macos-15`; Intel uses `macos-15-intel`. Each job verifies its native architecture and builds its package. A CI build does not replace manual DMG/Gatekeeper/Keychain checks or a signed upgrade test.
+The validation branch `codex/desktop-distribution` also triggers the workflow on push. Apple Silicon uses `macos-15`; Intel uses `macos-15-intel`; Linux x64 uses `ubuntu-latest`. Each job verifies its native architecture and builds its package. A CI build does not replace manual DMG/Gatekeeper/Keychain checks or a signed upgrade test.
 
-New macOS API keys use AES-GCM with a random key wrapped by Electron's OS Keychain-backed safeStorage API. Only the wrapped key is persisted; the unwrapped key is supplied to the local sidecar at launch. Missing secure storage fails closed. Windows retains DPAPI. Legacy stored formats remain readable for migration; they are not silently rewritten. Back up the complete data root, not just SQLite, on platforms using the wrapped key.
+New macOS and Linux API keys use AES-GCM with a random key wrapped by Electron's OS Keychain-backed safeStorage API (Keychain on macOS; GNOME Keyring or KWallet on Linux). Only the wrapped key is persisted; the unwrapped key is supplied to the local sidecar at launch. Missing secure storage fails closed for key storage (on Linux without an unlocked keyring, the app still launches for Claude Code / MCP / Arena workflows). Windows retains DPAPI. Legacy stored formats remain readable for migration; they are not silently rewritten. Back up the complete data root, not just SQLite, on platforms using the wrapped key.
 
 Arena operations remain fill/read only. Packaging does not enable automated submission, strategy changes, corpus integration or a swarm.

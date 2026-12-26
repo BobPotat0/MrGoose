@@ -14,7 +14,8 @@
     "dev": "npm run build:backend && concurrently -k -n CLIENT,ELECTRON -c green,magenta \"npm:dev:client\" \"npm:dev:electron\"",
     "dist:win": "node scripts/build-desktop.cjs win x64",
     "dist:mac": "node scripts/build-desktop.cjs mac",
-    "dist:mac:intel": "node scripts/build-desktop.cjs mac x64"
+    "dist:mac:intel": "node scripts/build-desktop.cjs mac x64",
+    "dist:linux": "node scripts/build-desktop.cjs linux x64"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
