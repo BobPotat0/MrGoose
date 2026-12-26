@@ -198,6 +198,15 @@ function knownTries(bridge) {
   try { if (file) { const read = JSON.parse(nodeFs.readFileSync(file, 'utf8')); if (read && typeof read === 'object' && !Array.isArray(read)) map = read; } } catch { /* none yet */ }
   return (bridge.conversations = map);
 }
+/** The try a sent conversation belongs to, by its address (undefined for anything Mr Goose did not write). */
+const knownTry = (bridge, url) => { const id = chatIdOf(url), k = id && knownTries(bridge)[id]; return k && k.code ? { code: k.code, copy: k.copy || 1 } : undefined; };
+/** Note which try a conversation belongs to as soon as it is sent, so it is still known if the tab loses its title. */
+function rememberTry(bridge, url, { code, copy = 1 }) {
+  const id = chatIdOf(url); if (!id) return;
+  const known = knownTries(bridge); if (known[id] && known[id].code === code && known[id].copy === copy) return;
+  known[id] = { code, copy };
+  try { const file = triesFile(bridge); if (file) nodeFs.writeFileSync(file, JSON.stringify(known)); } catch { /* the record is a convenience */ }
+}
 /** The try a tab holds: from its title, or, for a sent conversation whose tab lost its title, from Mr Goose's record. */
 const tryOfTab = t => (t && (tryOf(t.title) || t.try)) || null;
 const STAMP = (mark) => { try { if (mark) sessionStorage.setItem('mrgoose.try', JSON.stringify(mark)); else sessionStorage.removeItem('mrgoose.try'); } catch (e) { /* storage blocked */ }
@@ -816,4 +825,4 @@ async function envClick(bridge, name, ref) {
   return envRead(bridge, name, {});
 }
 
-module.exports = { focusChallenge, showTry, present, modelName, arenaFollowUp, worldFingerprint, discoverKinds, arenaForm, arenaWrite, arenaResponse, arenaTarget, arenaModels, arenaTabs, arenaState, arenaScan, envOpen, envRead, envClick, ArenaOpError };
+module.exports = { tryOfTab, chatIdOf, knownTry, rememberTry, focusChallenge, showTry, present, modelName, arenaFollowUp, worldFingerprint, discoverKinds, arenaForm, arenaWrite, arenaResponse, arenaTarget, arenaModels, arenaTabs, arenaState, arenaScan, envOpen, envRead, envClick, ArenaOpError };

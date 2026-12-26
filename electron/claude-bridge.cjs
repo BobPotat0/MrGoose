@@ -96,6 +96,9 @@ function writtenTry(content) {
   if (Number.isInteger(value.savedTry) && value.savedTry > 0) out.tryId = value.savedTry;
   if (typeof value.title === 'string') out.title = value.title.slice(0, 120);
   if (typeof value.tryCode === 'string' && /^[A-Z]{2}-\d{2,3}$/.test(value.tryCode)) out.code = value.tryCode;
+  // "TU-01·2": the copy (tab) this write starts at
+  const copy = /^[A-Z]{2}-\d{2,3}·([1-9]\d?)$/.exec(typeof value.tryTab === 'string' ? value.tryTab : '');
+  if (copy) out.copy = +copy[1];
   return Object.keys(out).length ? out : undefined;
 }
 

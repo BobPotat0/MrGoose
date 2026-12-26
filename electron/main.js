@@ -44,6 +44,7 @@ let control = null;
 // challenge). arena_form / arena_write act only on that challenge's Arena page.
 let arenaBinding = null;
 let claude = null;   // ClaudeBridge (chat through the operator's own Claude Code login)
+let runWatch = null;     // RunWatch: notices launched tries that finished (reads only)
 let playwright = null;   // PlaywrightBridge (API-mode arena driving via the official Playwright MCP)
 // Several chats, one Chrome: who holds the browser, who waits, and each running turn's own challenge.
 // (made on first use: nothing extra is loaded before the app is ready)
@@ -195,6 +196,10 @@ function registerBridge() {
   });
   handle('mrgoose:playwright:arena-target', ({ scenario, model, turn, models }) => inTurn(turn, () => playwright.arenaTarget(scenario, model, Array.isArray(models) ? models.filter(m => typeof m === 'string').slice(0, 30) : undefined)));
   handle('mrgoose:playwright:arena-response', ({ turn } = {}) => inTurn(turn, () => playwright.arenaResponse()));
+  // A launched try that finished is read once and handed to the app, which puts it in the chat that wrote the try.
+  const { RunWatch } = require('./run-watch.cjs');
+  runWatch = new RunWatch({ bridge: playwright, emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:arena:run', event); } });
+  runWatch.start();
   // API mode takes the same road as Claude: the opened world is compared with the ones already explored
   handle('mrgoose:playwright:env-open', async ({ turn } = {}) => {
     if (!control) return playwright.envOpen();
@@ -450,5 +455,5 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
 // the Arena browser is closed here and now (not "soon"): a quit does not wait for promises, and a Chrome left behind
 // keeps the profile locked for the next start
-app.on('before-quit', () => { quitting = true; claude?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); runWatch?.stop(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);

@@ -1,3 +1,4 @@
+import type { ArenaRunEvent } from './arena-results';
 // Shared types + the global shape the Electron preload injects as window.mrgoose.
 
 export interface ChallengeSummary { slug: string; name: string; wave: string; world: string; totalBreaks: number; scenarios: number; models: number; arenaUrl?: string; waveStatus?: string; archived?: boolean; }
@@ -132,6 +133,8 @@ export interface MrGooseApi {
     state(): Promise<ChromeState>;
     onState(callback: (state: ChromeState) => void): () => void;
   };
+  /** Tries the operator launched: started, finished (with what was read), judged. */
+  runs?: { onEvent(callback: (event: ArenaRunEvent) => void): () => void };
   playwright?: {
     tools(): Promise<{ ok: boolean; tools?: { name: string; description: string; parameters: unknown }[]; code?: string; note?: string }>;
     call(name: string, args: unknown, turn?: string): Promise<{ ok: boolean; text?: string; code?: string; note?: string }>;
@@ -170,7 +173,7 @@ export interface ChatChallenge { slug: string; name: string; arenaUrl: string; }
 export interface ChromeParty { turn: string; chat: string; label: string; }
 /** One Chrome for all chats: the chat that has it now and the ones waiting for it. */
 export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[]; }
-export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; title?: string; }
+export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; /** first copy (tab) this write filled */ copy?: number; title?: string; }
 /** Claude Code bridge (Electron main ⇄ chat). */
 export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
 export interface ClaudeSendRequest { requestId: string; prompt: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }

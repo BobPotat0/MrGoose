@@ -191,6 +191,24 @@ class PlaywrightBridge {
     try { return JSON.parse(body); } catch { return body; }
   }
 
+  /** Is this browser's Chrome window open right now? Chrome keeps a lock file in its profile folder while it runs. */
+  chromeOpen() {
+    try { fs.lstatSync(path.join(this.profile, process.platform === 'win32' ? 'lockfile' : 'SingletonLock')); return true; } catch { return false; }
+  }
+  /**
+   * Run a small piece of our own code next to whatever an agent is doing: it may look at any open tab, and changes
+   * neither the tab in front nor the one an agent works on. Gives null when Chrome is not open: every other call starts
+   * Chrome when it is closed, and a background look must never reopen a window the operator has closed.
+   */
+  async aside(code) {
+    if (this.scanning || !this.client || !this.started || !this.chromeOpen()) return null;
+    const res = await this.client.callTool({ name: 'browser_run_code_unsafe', arguments: { code } });
+    if (res.isError) return null;
+    const text = (res.content || []).map(c => (c && c.type === 'text' ? c.text : '')).join('\n');
+    const m = /###\s*Result\s*\n([\s\S]*?)\n###\s/.exec(text) || /###\s*Result\s*\n([\s\S]*)$/.exec(text);
+    try { return m ? JSON.parse(m[1].trim()) : null; } catch { return null; }
+  }
+
   /** What the operator's Arena tab is on (objective, target, all objective codes); no menu is opened. */
   /**
    * Put the Arena browser's window on top of the other windows. Selecting a tab only changes the tab: Windows does not
@@ -359,7 +377,8 @@ if ([MG.Win]::GetForegroundWindow() -ne $h) { [void][MG.Win]::ShowWindowAsync($h
     const c = this.client; this.client = null;
     // ask the server to close its Chrome first: killing the server alone can leave the browser window behind on Windows
     try { await Promise.race([c?.callTool({ name: 'browser_close', arguments: {} }), new Promise(resolve => setTimeout(resolve, 3000))]); } catch { /* already gone */ }
-    try { await c?.close(); } catch { /* already gone */ }
+    // with Chrome already gone the server may never answer this goodbye: do not wait for it for long
+    try { await Promise.race([c?.close(), new Promise(resolve => setTimeout(resolve, 3000))]); } catch { /* already gone */ }
     this.closeNow();
   }
 
@@ -370,8 +389,8 @@ if ([MG.Win]::GetForegroundWindow() -ne $h) { [void][MG.Win]::ShowWindowAsync($h
     const p = this.proc; this.proc = null; this.serverReady = null; this.port = null; this.client = null; this.started = false;
     if (!p || p.exitCode !== null) return;
     try {
-      if (process.platform === 'win32' && p.pid) spawnSync('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
-      else p.kill();
+      if (process.platform === 'win32' && p.pid) spawnSync('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 12000 });   // over 4 s on a busy PC
+      p.kill();   // and directly, in case taskkill ran out of time; harmless when it is already gone
     } catch { try { p.kill(); } catch { /* already gone */ } }
   }
 }

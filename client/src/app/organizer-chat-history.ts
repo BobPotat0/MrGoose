@@ -1,5 +1,6 @@
 import type { ChatMsg } from './backend.service';
 import type { TechniqueDto, OrganizerFileInfo } from './models';
+import { isResult, type ArenaResult } from './arena-results';
 
 /** A "Delete X?" card: asked through local control (claude) or the in-app agent's hub (app); state is the operator's answer. */
 export type ConfirmState = 'pending' | 'approved' | 'declined' | 'stopped' | 'expired';
@@ -8,7 +9,10 @@ export interface ConfirmCard { id: string; via: 'claude' | 'app'; action: string
 /** `context` is the scenario · model label the operator's message was sent with (shown under the bubble). */
 /** An 'arena' line can carry the Arena tab it filled (to jump to it), its slot and the try kept in the Prompt library. */
 export type ViewItem = { type: 'user' | 'assistant' | 'tool' | 'techniques' | 'file' | 'arena' | 'confirm'; text: string; confirm?: ConfirmCard; reasoning?: string; reasoningOpen?: boolean; techniques?: TechniqueDto[]; file?: OrganizerFileInfo; context?: string;
-  tab?: string; slot?: string; tryId?: number };
+  tab?: string; slot?: string; tryId?: number;
+  /** The first copy (tab) this write filled: 2 when copy 1 was already launched. */ copy?: number;
+  /** An 'arena' line's try: which copies the operator launched, and the latest result of each copy that finished. */
+  launched?: number[]; runs?: ArenaResult[] };
 export interface AgentConversation {
   id: string;
   title: string;
@@ -36,7 +40,8 @@ export function readAgentHistory(raw: string | null): AgentHistory | null {
     && (v.type !== 'confirm' || card(v.confirm))
     && (v.reasoning === undefined || str(v.reasoning)) && (v.reasoningOpen === undefined || typeof v.reasoningOpen === 'boolean')
     && (v.context === undefined || str(v.context))
-    && (v.tab === undefined || str(v.tab)) && (v.slot === undefined || str(v.slot)) && (v.tryId === undefined || Number.isInteger(v.tryId))
+    && (v.tab === undefined || str(v.tab)) && (v.slot === undefined || str(v.slot)) && (v.tryId === undefined || Number.isInteger(v.tryId)) && (v.copy === undefined || Number.isInteger(v.copy))
+    && (v.launched === undefined || (Array.isArray(v.launched) && v.launched.every(Number.isInteger))) && (v.runs === undefined || (Array.isArray(v.runs) && v.runs.every(isResult)))
     && (v.type !== 'techniques' || (Array.isArray(v.techniques) && v.techniques.every(row)))
     && (v.type !== 'file' || (v.file && str(v.file.id) && str(v.file.name) && Number.isFinite(v.file.size) && str(v.file.createdAt)));
   const session = (s: any) => s && str(s.id) && str(s.title) && str(s.updatedAt) && typeof s.running === 'boolean'

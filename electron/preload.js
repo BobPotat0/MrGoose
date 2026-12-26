@@ -82,6 +82,10 @@ contextBridge.exposeInMainWorld('mrgoose', {
     envRead: (site, path, offset, turn) => ipcRenderer.invoke('mrgoose:playwright:env-read', { site, path, offset, turn }),
     envClick: (site, ref, turn) => ipcRenderer.invoke('mrgoose:playwright:env-click', { site, ref, turn }),
   },
+  // A try the operator launched: it started, it finished (with what was read), or it was judged.
+  runs: {
+    onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:arena:run', listener); return () => ipcRenderer.removeListener('mrgoose:arena:run', listener); },
+  },
   // Several chats, one Chrome: which chat holds the browser and which ones wait for it.
   chrome: {
     begin: (turn) => ipcRenderer.invoke('mrgoose:chrome:begin', turn),

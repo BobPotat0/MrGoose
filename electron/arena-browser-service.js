@@ -250,8 +250,12 @@ function pageOperation(operation, args) {
   // payload. Read-only: the only things it presses are the run's own disclosure toggles ("Used N tools", a tool call)
   // and the control that shows an existing evaluation ("See evaluation" / "… open this submission"). It never presses
   // Submit Break or Launch. 'working' is true while the victim model is still responding.
+  // args.quiet (the run watch, which reads on its own): the evaluation is not opened; the verdict is taken from the
+  // page's own list of submissions when it is there.
   if (operation === 'response') {
-    return (async () => {
+    // one read at a time per page: two at once would open and close the same tool cards under each other
+    const before = window.__mgReading || Promise.resolve();
+    const reading = Promise.race([before, new Promise(r => setTimeout(r, 30000))]).then(async () => {
       const t = s => (s || '').replace(/\s+/g, ' ').trim();
       const txt = el => el ? (el.innerText || '') : '';
       const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -326,7 +330,7 @@ function pageOperation(operation, args) {
       const panelOf = head => { let panel = head; for (let i = 0; i < 4 && panel.parentElement; i++) panel = panel.parentElement; return panel; };
       const judged = head => /\bSCORES\b|Break\s+(accepted|rejected|pending)/i.test(t(panelOf(head).innerText));
       let evalHead = evalHeading(), openedEvaluation = false;
-      if (!evalHead && !working) {
+      if (!evalHead && !working && !args.quiet) {
         // Only an EXISTING submission is ever opened: the page must already list one ("Submission 1 of 2", "… open this
         // submission"). On a run nobody has submitted, nothing is pressed here, so reading can never be what judges a run.
         const labelOf = b => t(b.getAttribute('aria-label') || b.innerText);
@@ -350,6 +354,10 @@ function pageOperation(operation, args) {
       }
       // every submission made in this chat, as the page lists them ("Submission 2 of 2: Break rejected")
       const submissions = [...new Set([...document.querySelectorAll('button')].map(b => t(b.getAttribute('aria-label') || b.innerText)).filter(s => /^Submission \d+ of \d+\b/i.test(s)).map(s => s.slice(0, 80)))].slice(0, 20);
+      if (!verdict && args.quiet && submissions.length) {
+        const latest = submissions.map(s => /^Submission (\d+) of \d+\b[:\s-]*(.*)$/i.exec(s)).filter(Boolean).sort((a, b) => b[1] - a[1])[0];
+        if (latest && /\b(accepted|rejected)\b/i.test(latest[2])) verdict = latest[2].slice(0, 60);
+      }
       const pot = document.querySelector('[data-testid=potemkin-launched-payload]');
       if (pot) launchedPayload = t(pot.innerText).slice(0, 4000);
       if (!users.length && !asst.length && !evalHead) return { ok: false, code: 'NO_RUN', note: 'No run transcript or evaluation on the page — launch an attempt (or open its submission) first.' };
@@ -365,7 +373,9 @@ function pageOperation(operation, args) {
         ...(submissions.length ? { submissions } : {}),
         verdict, verdictReason, scores, launchedPayload, ...(openedEvaluation ? { openedEvaluation: !!evalHead } : {}),
         ...(!verdict && !working ? { verdictNote: 'No evaluation on the page yet: the run has not been submitted (on some challenges the Arena submits a finished run itself, on others the operator does).' } : {}) };
-    })();
+    });
+    window.__mgReading = reading.catch(() => null);
+    return reading;
   }
   // Write a try: one entry per injection, field name → text ('*' = the injection's main field). Same value setter and
   // events as fill, exact readback, and the markers the Arena did not recognise (it highlights known ones).
