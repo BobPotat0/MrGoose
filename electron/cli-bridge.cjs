@@ -64,6 +64,27 @@ function onPath(names, env = process.env) {
   return String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean).flatMap(dir => names.map(name => path.join(dir, name)));
 }
 
+const LINUX_TERMINALS = ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'xterm'];
+
+/** The first terminal program installed on this Linux: { name, path }, or null. */
+function findLinuxTerminal(env = process.env, fallbackDirs = ['/usr/bin', '/bin', '/usr/local/bin']) {
+  const pathDirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dirs of [pathDirs, fallbackDirs]) {
+    for (const name of LINUX_TERMINALS) {
+      for (const dir of dirs) {
+        const candidate = path.join(dir, name);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return { name, path: candidate };
+          }
+        } catch { /* not executable */ }
+      }
+    }
+  }
+  return null;
+}
+
 class CliBridge {
   /**
    * @param {object} program  what the operator sees and picks: { name, short, file (program name without extension), pathEnv, session (RegExp), model (RegExp), search(env) }
@@ -73,7 +94,7 @@ class CliBridge {
    * @param {(event:object) => void} o.emit  event sink (the cockpit window)
    */
   constructor(program, { directory, mcpServer, emit, find, boundUrl, onTurnStart = () => {}, onTurnEnd = () => {}, spawnImpl = spawn, execFileImpl = execFile, platform = process.platform, env = process.env }) {
-    Object.assign(this, { program, directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform });
+    Object.assign(this, { program, directory, mcpServer, emit, boundUrl, onTurnStart, onTurnEnd, spawnImpl, execFileImpl, platform, env });
     // the environment variable wins; then the location the operator picked in the app; then PATH and the usual folders.
     this.find = find ?? (() => (env[program.pathEnv] ? program.search(env) : this.chosenPath() || program.search(env)));
     this.running = new Map();
@@ -240,10 +261,14 @@ class CliBridge {
       // new window. The script is named without its folder (cwd), so the path needs no quoting for cmd.
       if (win) run('cmd.exe', ['/d', '/c', 'start', '"Mr Goose"', 'powershell.exe', '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.basename(script)], { windowsHide: true, windowsVerbatimArguments: true });
       else if (this.platform === 'darwin') run('osascript', ['-e', `tell application "Terminal" to do script "sh '${script.replace(/'/g, '')}'"`, '-e', 'tell application "Terminal" to activate']);
-      else run('x-terminal-emulator', ['-e', 'sh', script]);
+      else {
+        const terminal = findLinuxTerminal(this.env);
+        if (!terminal) return { ok: false, code: 'SPAWN_FAILED', message: `No supported terminal emulator was found (tried ${LINUX_TERMINALS.join(', ')}).` };
+        run(terminal.path, [terminal.name === 'gnome-terminal' ? '--' : '-e', 'sh', script]);
+      }
     } catch (error) { return { ok: false, code: 'SPAWN_FAILED', message: String(error.message).slice(0, 200) }; }
     return { ok: true };
   }
 }
 
-module.exports = { CliBridge, SERVER, batchReads, firstFile, onPath, toolDetail, writtenTry };
+module.exports = { CliBridge, SERVER, batchReads, findLinuxTerminal, firstFile, onPath, toolDetail, writtenTry };

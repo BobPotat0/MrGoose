@@ -135,7 +135,7 @@ class ClaudeBridge extends CliBridge {
 
   /** Claude's environment: this app's env minus ANTHROPIC_API_KEY, so the operator's own Claude login is used. */
   childEnv() {
-    const env = { ...process.env };
+    const env = { ...(this.env || process.env) };
     delete env.ANTHROPIC_API_KEY;
     delete env.ELECTRON_RUN_AS_NODE;
     // a delete waits for the operator's click (up to 10 minutes): give MCP tool calls that long
