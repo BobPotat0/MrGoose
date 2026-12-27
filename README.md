@@ -50,7 +50,7 @@ xattr -dr com.apple.quarantine /Applications/MrGoose.app
 
 **Linux (x64).** Use either package:
 
-- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (requires FUSE 2; on Ubuntu 24.04+ or Debian 13 install `libfuse2t64`, or on distros without `libfuse2` such as Kali Rolling run with `APPIMAGE_EXTRACT_AND_RUN=1 ./MrGoose-<version>-linux-x64.AppImage`).
+- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (bundles the static AppImage runtime so FUSE 3 and FUSE 2 both work out of the box without `libfuse2`; pass `--no-sandbox` on Ubuntu 24.04+ if AppArmor restricts unprivileged user namespaces, or `APPIMAGE_EXTRACT_AND_RUN=1` in FUSE-less containers).
 - **Debian / Ubuntu (`.deb`):** `sudo apt install ./MrGoose-<version>-linux-x64.deb` (installs to `/opt/MrGoose` and adds a desktop launcher).
 
 Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, download new versions from the releases page for now.
