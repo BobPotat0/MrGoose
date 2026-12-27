@@ -23,6 +23,7 @@ function normalizeLinuxPermissions(dir) {
 
 module.exports = {
   appId: 'com.mrgoose.cockpit', productName: 'MrGoose',
+  toolsets: { appimage: '1.0.3' },
   directories: { output: 'release' },
   asar: true,
   // The Arena browser is driven by a separate process (the Playwright server). It runs from real files on disk, with
