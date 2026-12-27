@@ -118,6 +118,7 @@ using (var scope = app.Services.CreateScope())
             Cols("Challenges").Add("ArenaUrl");
         }
         catch { /* column already exists */ }
+    AddColumn("Scenarios", "Wave", "TEXT NOT NULL DEFAULT ''");
     AddColumn("Challenges", "ArenaScannedAt", "TEXT NOT NULL DEFAULT ''");
     AddColumn("Challenges", "ArenaModels", "TEXT NOT NULL DEFAULT ''");
     AddColumn("Challenges", "WaveStatus", "TEXT NOT NULL DEFAULT ''");

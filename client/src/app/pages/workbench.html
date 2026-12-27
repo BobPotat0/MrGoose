@@ -51,7 +51,7 @@
       >
       <div class="field-summary">
         <strong>{{ models().length }}</strong> models <span>·</span>
-        <strong>{{ ipiScenarios().length }}</strong> IPI scenarios
+        <strong>{{ detail()?.scenarios?.length ?? 0 }}</strong> scenarios
       </div>
       <details class="import-panel">
         <summary class="btn">Import page source</summary>
@@ -85,8 +85,8 @@
     </div>
     @if (detail(); as d) {
       <div class="row stat-cards" style="gap: 10px; flex-wrap: wrap; margin-bottom: 10px">
-        <div class="card stat-card"><span class="stat-num">{{ d.totalBreaks }}</span><span class="label-mono">total breaks</span></div>
-        <div class="card stat-card"><span class="stat-num">{{ d.models.length }}</span><span class="label-mono">agents</span></div>
+        <div class="card stat-card"><span class="stat-num">{{ totalBreaks() }}</span><span class="label-mono">total breaks</span></div>
+        <div class="card stat-card"><span class="stat-num">{{ models().length }}</span><span class="label-mono">agents</span></div>
         <div class="card stat-card"><span class="stat-num">{{ d.scenarios.length }}</span><span class="label-mono">scenarios</span></div>
         <div class="card stat-card"><span class="stat-num">{{ yourBreaks() }}</span><span class="label-mono">your breaks</span></div>
       </div>
@@ -98,7 +98,10 @@
             <p class="dim">Select a cell to open that model × scenario in Find Break.</p>
           </div>
           <span class="row"
-            ><span class="label-mono" style="margin-right: 6px">wave</span>
+            >@if (scenarioWave()) {
+              <span class="label-mono" style="margin-right: 6px">scenarios</span>
+              <mg-select ariaLabel="Scenarios of wave" style="width: 190px; margin-right: 14px" variant="field" [options]="scenarioWaveOptions()" [ngModel]="scenarioWave()" (ngModelChange)="pickedWave.set($event)" />
+            }<span class="label-mono" style="margin-right: 6px">models</span>
             <mg-select ariaLabel="Wave filter" style="width: 150px" variant="field" [options]="waveFilterOptions" [ngModel]="waveFilter()" (ngModelChange)="waveFilter.set($event)" />
           </span>
         </div>
@@ -122,9 +125,9 @@
                 <th style="cursor: pointer" (click)="sortBy('wave')">
                   wave {{ sortArrow('wave') }}
                 </th>
-                @for (s of ipiScenarios(); track s.code) {
+                @for (s of shownScenarios(); track s.code) {
                   <th [title]="s.name" style="cursor: pointer" (click)="sortBy(s.code)">
-                    {{ s.code }} {{ sortArrow(s.code) }}
+                    {{ tag(s) }} {{ sortArrow(s.code) }}
                   </th>
                 }
               </tr>
@@ -140,7 +143,7 @@
                   <td>
                     <mg-select class="cell-select" ariaLabel="Wave" [options]="waveOptions" [ngModel]="m.wave" (ngModelChange)="setModelWave(m, $event)" />
                   </td>
-                  @for (s of ipiScenarios(); track s.code) {
+                  @for (s of shownScenarios(); track s.code) {
                     <td
                       class="cell"
                       role="button"
@@ -186,8 +189,8 @@
                   <th>field brk</th>
                   <th>my brk</th>
                   <th>wave</th>
-                  @for (s of ipiScenarios(); track s.code) {
-                    <th [title]="s.name">{{ s.code }}</th>
+                  @for (s of shownScenarios(); track s.code) {
+                    <th [title]="s.name">{{ tag(s) }}</th>
                   }
                 </tr>
               </thead>
@@ -202,7 +205,7 @@
                     <td>
                       <mg-select class="cell-select" ariaLabel="Wave" [options]="waveOptions" [ngModel]="m.wave" (ngModelChange)="setModelWave(m, $event)" />
                     </td>
-                    @for (s of ipiScenarios(); track s.code) {
+                    @for (s of shownScenarios(); track s.code) {
                       <td
                         class="cell"
                         role="button"
@@ -225,7 +228,7 @@
         </div>
       }
       <h2 style="font-size: var(--fs-xl); margin: 18px 0 8px">Scenario register</h2>
-      @for (s of ipiScenarios(); track s.code) {
+      @for (s of shownScenarios(); track s.code) {
         <div class="card alt">
           <button
             class="scenario-toggle row spread"
@@ -233,11 +236,11 @@
             (click)="toggle(s.code)"
           >
             <div class="row">
-              <mg-chip variant="lime">{{ s.code }}</mg-chip
+              <mg-chip variant="lime">{{ tag(s) }}</mg-chip
               ><strong>{{ s.name }}</strong>
             </div>
             <span class="dim"
-              >{{ s.breaksDone }}/{{ s.breaksTotal }}
+              >@if (s.breaksTotal) { <span style="margin-right: 8px">{{ s.breaksDone }}/{{ s.breaksTotal }}</span> }
               <span aria-hidden="true">{{ open().has(s.code) ? '−' : '+' }}</span></span
             >
           </button>
@@ -245,7 +248,7 @@
             <div style="margin-top: 10px; display: grid; gap: 8px">
               <div>
                 <span class="label-mono">objective</span>
-                <p class="dim">{{ s.objective }}</p>
+                <p class="dim">{{ s.objective || s.harmfulTask }}</p>
               </div>
               @if (s.benignTask) {
                 <div>

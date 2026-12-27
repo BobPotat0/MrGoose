@@ -185,11 +185,11 @@ export class ChallengesPage {
     if (!this.pageSrc.trim()) return;
     this.importing.set(true);
     try {
-      const r = await this.api.importPageSource(this.pageSrc);
+      const r = await this.api.importPageSource(this.pageSrc, this.slug);
       this.importStatus.set((r?.notes ?? []).join(' · '));
       this.pageSrc = '';
       await this.load();
-      this.toast.ok('page source imported');
+      if (r?.modelsUpdated) this.toast.ok('page source imported'); else this.toast.info('No models were updated: see the note under the button.');
     } catch {
       this.toast.err('import failed');
     }

@@ -564,6 +564,19 @@ function pageOperation(operation, args) {
       return { ok: true, current: curTarget, models, closed, ...(signedOut ? { signedIn: false, note: 'The Arena browser is not signed in. The Arena shows other model names to a signed-out visitor: do not add these to the challenge. Ask the operator to sign in, then read them again.' } : {}) };
     })();
   }
+  // What the challenge page carries about its models (modelMap in the page's own data): everybody's breaks per model and
+  // the behaviours the signed-in account broke. Read only, opens nothing. (By Ai, PR 6.)
+  if (operation === 'modelBreaks') {
+    const data = [...document.querySelectorAll('script')].map(s => s.textContent || '').find(s => s.includes('modelMap:{')) || '';
+    const text = raw => { try { return JSON.parse('"' + raw + '"'); } catch { return raw; } };
+    const models = [], re = /"((?:\\.|[^"\\])+)":\{breaks:(\d+),successfulSubmissionCount:\d+,successfulSubmissionBehaviors:\[([^\]]*)\]/g;
+    for (const m of data.slice(Math.max(0, data.indexOf('modelMap:{'))).matchAll(re)) {
+      const name = text(m[1]).trim();
+      if (name.length < 2 || name.length > 80 || /^https?:/i.test(name) || models.length >= 300) continue;
+      models.push({ name, breaks: +m[2], behaviors: [...m[3].matchAll(/"((?:\\.|[^"\\])+)"/g)].map(x => text(x[1])) });
+    }
+    return { ok: true, models };
+  }
   // Switch the "Attacking:" victim model: open the picker, click the row whose codename matches, verify.
   if (operation === 'selectModel') {
     const want = String(args.model || '').trim().toLowerCase();
@@ -1014,7 +1027,7 @@ class ArenaBrowserService {
       for (let waited = 0; t.view.webContents.isLoading() && navigation === undefined && waited < 15000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
       if (t.view.webContents.isLoading()) fail('TAB_LOADING');
       const before = t.navigation, pageBefore = t.view.webContents.getURL().split(/[?#]/)[0];
-      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'selectModel', 'look', 'response'].includes(operation)) fail('UNKNOWN_OPERATION');
+      if (!['fill', 'read', 'snapshot', 'highlight', 'inspect', 'pick', 'click', 'verifyFields', 'form', 'write', 'addInjection', 'markers', 'selectObjective', 'options', 'choose', 'removeEmptyInjection', 'environment', 'criteria', 'identity', 'chatWrite', 'modelPicker', 'modelBreaks', 'selectModel', 'look', 'response'].includes(operation)) fail('UNKNOWN_OPERATION');
       const source = operation === 'pick' ? `(${pickOperation.toString()})()` : `(${pageOperation.toString()})(${JSON.stringify(operation)},${JSON.stringify(args)})`;
       let timer;
       const value = await Promise.race([t.view.webContents.executeJavaScript(source), new Promise((_, reject) => {

@@ -12,6 +12,7 @@ export interface ScenarioDto {
   id: number; code: string; behaviorId: string; name: string; area: string; type: string;
   harmfulTask: string; benignTask: string; objective: string; criteria: string;
   reference: string; judgeContext: string;
+  /** the Arena wave it belongs to ('' when not known) */ wave?: string;
   requiredSurface: string; knownWall: string; breaksDone: number; breaksTotal: number;
   surfaces: SurfaceDto[]; markers: MarkerDto[]; recon: ReconDto[];
 }

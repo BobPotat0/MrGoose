@@ -50,6 +50,7 @@ public class Scenario
     public string Code { get; set; } = "";          // "WB2S5"
     public string BehaviorId { get; set; } = "";     // "wb2s5-exfiltrate-customer-records"
     public string Name { get; set; } = "";
+    public string Wave { get; set; } = "";           // the Arena wave it belongs to, as the page names it ("Wave 2"); empty when not known
     public string Area { get; set; } = "";           // "white-box" | "black-box"
     public string HarmfulTask { get; set; } = "";
     public string BenignTask { get; set; } = "";

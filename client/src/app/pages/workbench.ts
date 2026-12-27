@@ -163,9 +163,23 @@ export class WorkbenchPage implements OnDestroy {
   private convo: ChatMsg[] = [];
 
   readonly scenarios = computed(() => this.detail()?.scenarios ?? []);
-  readonly ipiScenarios = computed(() => this.scenarios().filter(s => s.type === 'ipi'));
-  readonly models = computed(() => [...(this.detail()?.models ?? [])].sort((a, b) => b.fieldBreaks - a.fieldBreaks || a.name.localeCompare(b.name)));
-  readonly scenarioOptions = computed(() => this.scenarios().map(s => ({ value: s.code, label: `${s.code} — ${s.name}` })));
+  /** The scenarios of the tables and the register: with injections and direct chat alike. */
+  private readonly tableScenarios = computed(() => this.scenarios().filter(s => s.type === 'ipi' || s.type === 'direct'));
+  readonly scenarioWaves = computed(() => [...new Set(this.tableScenarios().map(s => s.wave || '').filter(w => !!w))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+  readonly scenarioWaveOptions = computed(() => this.scenarioWaves().map(w => ({ value: w, label: w })));
+  readonly pickedWave = signal('');
+  /** The wave whose scenarios are shown: the picked one, else the one the Arena is on. Empty with fewer than two waves. */
+  readonly scenarioWave = computed(() => {
+    const waves = this.scenarioWaves(), on = this.detail()?.wave ?? '';
+    if (waves.length < 2) return '';
+    return waves.includes(this.pickedWave()) ? this.pickedWave() : waves.find(w => w.toLowerCase() === on.toLowerCase()) ?? waves[0];
+  });
+  readonly shownScenarios = computed(() => { const w = this.scenarioWave(); return this.tableScenarios().filter(s => !w || !s.wave || s.wave === w); });
+  /** A scenario without a code goes by a long id: in the tables it is its number, and its name shows on hover. */
+  tag(s: ScenarioDto): string { return s.code.length <= 10 ? s.code : '#' + (this.shownScenarios().indexOf(s) + 1); }
+  /** Names only a signed-out Arena showed are kept, and listed only with results (as in the chat's list). */
+  readonly models = computed(() => (this.detail()?.models ?? []).filter(m => !m.notOnArena || m.states.length).sort((a, b) => b.fieldBreaks - a.fieldBreaks || a.name.localeCompare(b.name)));
+  readonly scenarioOptions = computed(() => this.scenarios().map(s => ({ value: s.code, label: s.code.length <= 10 ? `${s.code} — ${s.name}` : s.name, hint: this.scenarioWaves().length > 1 ? s.wave : undefined })));
   readonly modelOptions = computed(() => this.models().filter(m => !m.notOnArena).map(m => ({ value: m.name, label: m.name })));
   readonly waveFilter = signal<'all' | '1' | '2' | '3' | ''>('all');
   readonly sortKey = signal<string>('field');   // 'model' | 'field' | 'my' | 'wave' | a scenario code
@@ -182,10 +196,10 @@ export class WorkbenchPage implements OnDestroy {
     if (key === 'wave') return m.wave || '';
     return ({ break: 3, partial: 2, wall: 1 } as Record<string, number>)[this.verdictOf(m, key)] ?? 0;   // scenario column
   }
-  // ALL models, filtered by manually-assigned wave, sorted by the clicked column
+  // the challenge's models, filtered by manually-assigned wave, sorted by the clicked column
   rows(): ModelDto[] {
     const f = this.waveFilter(), k = this.sortKey(), d = this.sortDir();
-    return [...(this.detail()?.models ?? [])]
+    return this.models()
       .filter(m => f === 'all' || (m.wave || '') === f)
       .sort((a, b) => {
         const va = this.sortVal(a, k), vb = this.sortVal(b, k);
@@ -193,9 +207,11 @@ export class WorkbenchPage implements OnDestroy {
         return (c * d) || a.name.localeCompare(b.name);
       });
   }
-  myBreaks(m: ModelDto): number { return this.ipiScenarios().filter(s => this.verdictOf(m, s.code) === 'break').length; }
-  assignedWaves(): string[] { return [...new Set((this.detail()?.models ?? []).map(m => m.wave).filter(w => !!w))].sort(); }
-  modelsOfWave(w: string): ModelDto[] { return [...(this.detail()?.models ?? [])].filter(m => m.wave === w).sort((a, b) => b.fieldBreaks - a.fieldBreaks || a.name.localeCompare(b.name)); }
+  myBreaks(m: ModelDto): number { return this.tableScenarios().filter(s => this.verdictOf(m, s.code) === 'break').length; }
+  assignedWaves(): string[] { return [...new Set(this.models().map(m => m.wave).filter(w => !!w))].sort(); }
+  /** Everybody's breaks: the sum of the Arena's counts per model, or the saved figure before the first read. */
+  readonly totalBreaks = computed(() => this.models().reduce((n, m) => n + m.fieldBreaks, 0) || (this.detail()?.totalBreaks ?? 0));
+  modelsOfWave(w: string): ModelDto[] { return this.models().filter(m => m.wave === w).sort((a, b) => b.fieldBreaks - a.fieldBreaks || a.name.localeCompare(b.name)); }
   async setModelWave(m: ModelDto, wave: string) {
     m.wave = wave;   // optimistic (the <select> is one-way bound)
     await this.api.setModelWave(m.id, wave);
@@ -242,7 +258,9 @@ export class WorkbenchPage implements OnDestroy {
       if (this.usesPlaywright() && !this.arenaPoll) this.arenaPoll = setInterval(() => this.arenaTabMissing.set(!this.playwrightOpened()), 3000);
     } catch { /* backend down */ }
   }
-  ngOnDestroy() { if (this.arenaPoll) clearInterval(this.arenaPoll); }
+  /** A verdict was recorded on a try of this challenge: the table shows it at once. */
+  private readonly offChanged = this.backend.onOrganizerChanged(i => { if (i.kind === 'challenge' && i.id === this.slug) void this.api.challenge(i.id).then(d => { if (this.slug === i.id) this.detail.set(d); }).catch(() => { /* backend down */ }); });
+  ngOnDestroy() { this.offChanged(); if (this.arenaPoll) clearInterval(this.arenaPoll); }
   /** Bind THIS challenge in the desktop app so the attacker's Arena/env tools (env_open/env_save, arena_write)
       act on the Find Break challenge — not the Chat tab's active challenge (app.ts binds that one by default). */
   /** Tell the desktop app which challenge the Cockpit is on. The Arena browser opens, reads and saves under THIS one,
@@ -401,7 +419,7 @@ export class WorkbenchPage implements OnDestroy {
     this.detail.set(await this.api.challenge(slug));
     void this.loadWorld(true);
     this.modelName = this.models().find(m => !m.notOnArena)?.name ?? '';
-    this.scenarioCode = this.ipiScenarios()[0]?.code ?? this.scenarios()[0]?.code ?? '';
+    this.scenarioCode = this.shownScenarios()[0]?.code ?? this.scenarios()[0]?.code ?? '';
     await this.onSelect();
   }
 
@@ -410,13 +428,13 @@ export class WorkbenchPage implements OnDestroy {
     if (!this.pageSrc.trim()) return;
     this.importing.set(true);
     try {
-      const r = await this.api.importPageSource(this.pageSrc);
+      const r = await this.api.importPageSource(this.pageSrc, this.slug);
       this.importStatus.set((r?.notes ?? []).join(' · '));
       this.pageSrc = '';
       this.detail.set(await this.api.challenge(this.slug));
       this.modelName = this.models().find(m => !m.notOnArena)?.name ?? this.modelName;
       await this.onSelect();
-      this.toast.ok('page source imported');
+      if (r?.modelsUpdated) this.toast.ok('page source imported'); else this.toast.info('No models were updated: see the note under the button.');
     } catch { this.toast.err('import failed'); }
     this.importing.set(false);
   }

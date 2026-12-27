@@ -14,7 +14,7 @@ public class ExportOtherChallengeException(string challenge) : Exception(challen
 /// <summary>Imports Gray Swan artifacts: the arena export ZIP (→ prompts + submissions) and a chat
 /// page-source paste (→ refresh model field-breaks + the break matrix from modelMap). Reference
 /// format in reference/GROUND-TRUTH.md §5.</summary>
-public class ImportService(MrGooseDb db)
+public partial class ImportService(MrGooseDb db)
 {
     private static readonly JsonSerializerOptions J = new() { PropertyNameCaseInsensitive = true };
 
@@ -113,12 +113,15 @@ public class ImportService(MrGooseDb db)
         }
 
         await db.SaveChangesAsync();
+        // the past verdicts show in the Workbench table too
+        if (challenge is not null && await db.Challenges.Include(c => c.Models).ThenInclude(m => m.States).Include(c => c.Scenarios).FirstAsync(c => c.Id == challenge.Id) is { } full
+            && await BreakTable.FillFromTriesAsync(db, full) > 0) await db.SaveChangesAsync();
         notes.Add($"imported {subs} submissions ({breaks} breaks) as {prompts} tries");
         return new ImportResult(prompts, subs, 0, breaks, notes, folder?.Name, found);
     }
 
     static string Clip(string s, int max) => s.Length > max ? s[..max] : s;
-    static int Rank(string v) => v switch { "break" => 3, "partial" => 2, "wall" => 1, _ => 0 };
+    static int Rank(string v) => BreakTable.Rank(v);
 
     /// <summary>The export keeps the injected text in "title": one JSON array per injection slot, joined by " · "
     /// ("[]" for an unused slot), each item an object of field → text. Written the way the agent's own tries are:
@@ -180,54 +183,59 @@ public class ImportService(MrGooseDb db)
         "\"([^\"]+)\":\\{breaks:(\\d+),successfulSubmissionCount:\\d+,successfulSubmissionBehaviors:\\[([^\\]]*)\\]",
         RegexOptions.Compiled);
 
-    /// <summary>Rebuild the model roster (names are randomized per operator) + break matrix from the chat
-    /// page-source paste (modelMap), and refresh each scenario's objective/description from the embedded
-    /// behavior map (best-effort). Replaces the models so the operator's own randomized codenames take over.</summary>
-    public async Task<ImportResult> ImportPageSourceAsync(string html, string challengeSlug = "ipi-black-2026")
+    [GeneratedRegex("arena/challenge/([A-Za-z0-9_-]+)")] private static partial Regex ChallengePath();
+    [GeneratedRegex("[,{]slug:\"([A-Za-z0-9_-]+)\"")] private static partial Regex ChallengeSlug();
+
+    /// <summary>Update a challenge from a pasted Arena page source (modelMap): new model names are added, the breaks per model
+    /// and the operator's own breaks are brought up to date, and each scenario's objective is refreshed from the embedded
+    /// behavior map (best-effort). Nothing is removed. The page names its own challenge, and that one is updated.</summary>
+    public async Task<ImportResult> ImportPageSourceAsync(string html, string challengeSlug = "")
     {
         var notes = new List<string>();
+        // the page's own data names it; a link is the other place (a page saved from the browser may carry none)
+        static List<string> Names(Regex r, string text) => r.Matches(text).Select(m => m.Groups[1].Value.ToLowerInvariant()).Distinct().ToList();
+        var named = Names(ChallengeSlug(), html); if (named.Count != 1) named = Names(ChallengePath(), html);
+        var slug = challengeSlug.Trim();
+        if (named.Count == 1)
+        {
+            var list = await db.Challenges.AsNoTracking().Select(c => new { c.Slug, c.ArenaUrl }).ToListAsync();
+            bool Is(string s, string? url) => s.Equals(named[0], StringComparison.OrdinalIgnoreCase) || ChallengePath().Match(url ?? "") is { Success: true } m && m.Groups[1].Value.Equals(named[0], StringComparison.OrdinalIgnoreCase);
+            // the open challenge first: two folders can have the same Arena link
+            var own = list.FirstOrDefault(c => c.Slug == slug && Is(c.Slug, c.ArenaUrl)) ?? list.FirstOrDefault(c => Is(c.Slug, c.ArenaUrl));
+            if (own is null) { notes.Add($"this page is from {named[0]}, which is not in the library; nothing changed"); return new ImportResult(0, 0, 0, 0, notes); }
+            if (own.Slug != slug) notes.Add($"the page is from {own.Slug}: that challenge was updated");
+            slug = own.Slug;
+        }
         var challenge = await db.Challenges
             .Include(c => c.Models).ThenInclude(m => m.States)
             .Include(c => c.Scenarios)
-            .FirstOrDefaultAsync(c => c.Slug == challengeSlug);
-        if (challenge is null) { notes.Add("challenge not found; seed first"); return new ImportResult(0, 0, 0, 0, notes); }
+            .FirstOrDefaultAsync(c => c.Slug == slug);
+        if (challenge is null) { notes.Add("challenge not found; nothing changed"); return new ImportResult(0, 0, 0, 0, notes); }
 
-        var bidToCode = challenge.Scenarios.ToDictionary(s => s.BehaviorId, s => s.Code, StringComparer.OrdinalIgnoreCase);
-
-        // ── 1) models: parse modelMap, then REPLACE the roster (handles per-operator random codenames) ──
-        var parsed = new List<(string Name, int Breaks, List<string> Behaviors)>();
+        // ── 1) models: parse modelMap and add to what is there ──
+        var parsed = new List<BreakTable.Row>();
         foreach (Match m in ModelMap.Matches(html))
         {
             var name = m.Groups[1].Value;
             if (name.Contains("http") || name.Length is > 48 or < 2) continue;
             if (!int.TryParse(m.Groups[2].Value, out var breaks)) continue;
-            var behaviors = Regex.Matches(m.Groups[3].Value, "\"([^\"]+)\"").Select(x => x.Groups[1].Value).ToList();
-            parsed.Add((name, breaks, behaviors));
+            parsed.Add(new(name, breaks, Regex.Matches(m.Groups[3].Value, "\"([^\"]+)\"").Select(x => x.Groups[1].Value).Distinct().ToList()));
         }
 
         int modelsUpdated = 0, breaksSet = 0;
         if (parsed.Count > 0)
         {
-            var oldWave = challenge.Models.GroupBy(m => m.Name).ToDictionary(g => g.Key, g => g.First().Wave);   // preserve manual wave across re-import
-            db.Models.RemoveRange(challenge.Models);
-            challenge.Models.Clear();
-            foreach (var p in parsed.GroupBy(x => x.Name).Select(g => g.First()))
+            // Signed out, the Arena gives the models other names. A pasted page is the operator's own if it carries their breaks
+            // or mostly names already read while signed in.
+            var known = ArenaModelNames.Read(challenge).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var own = parsed.Any(p => p.Behaviors.Count > 0) || parsed.Count(p => known.Contains(p.Name)) * 2 >= parsed.Count;
+            if (!own && known.Count > 0) notes.Add("these model names are not yours (the page was copied signed out); models unchanged. Update from Arena, signed in, reads yours");
+            else
             {
-                var agent = new ModelAgent { Name = p.Name, FieldBreaks = p.Breaks, ChallengeId = challenge.Id, Wave = oldWave.GetValueOrDefault(p.Name, "") };
-                var waves = new Dictionary<string, int>();
-                foreach (var bid in p.Behaviors)
-                {
-                    var w = Regex.Match(bid, "^(?:wb|bb)(\\d)", RegexOptions.IgnoreCase);   // wave digit in wb2s1 / bb1s3
-                    if (w.Success) waves[w.Groups[1].Value] = waves.GetValueOrDefault(w.Groups[1].Value) + 1;
-                    if (bidToCode.TryGetValue(bid, out var code)) { agent.States.Add(new ScenarioState { ScenarioCode = code, Verdict = "break" }); breaksSet++; }
-                }
-                agent.WaveBreaksJson = JsonSerializer.Serialize(waves);
-                challenge.Models.Add(agent);
-                modelsUpdated++;
+                var added = ArenaModelNames.Add(challenge, parsed.Select(p => p.Name), confirmed: own).Count;
+                (modelsUpdated, breaksSet) = BreakTable.Apply(challenge, parsed);
+                notes.Add($"{modelsUpdated} models updated ({added} new), {breaksSet} new breaks of yours; nothing removed");
             }
-            // the operator's own page source: once their names are known, these belong with them
-            if (ArenaModelNames.Read(challenge).Count > 0) ArenaModelNames.Add(challenge, challenge.Models.Select(m => m.Name).ToList(), confirmed: true);
-            notes.Add($"roster replaced: {modelsUpdated} models, {breaksSet} break states");
         }
         else notes.Add("no modelMap found in the paste — models unchanged (paste the full chat page source)");
 

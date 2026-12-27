@@ -102,7 +102,9 @@ export class ContextStore {
       const r = await bridge({ slug, name: c.name, arenaUrl: c.arenaUrl ?? '' });
       if (r.ok) {
         const n = (r.value?.created ?? 0) + (r.value?.updated ?? 0);
-        this.toast.ok(`Read ${n} objective${n === 1 ? '' : 's'} from the Arena`);
+        const waves = r.value?.waves ?? 0, missed = r.value?.skipped ?? 0;
+        this.toast.ok(`Read ${n} scenario${n === 1 ? '' : 's'}${waves > 1 ? ` in ${waves} waves` : ''} from the Arena`);
+        if (missed && !silent) this.toast.info(`${missed} scenario${missed === 1 ? '' : 's'} did not open on the page, so some details are missing. Update again to fill them in.`);
         if (r.value?.signedIn === false && !silent) this.toast.info('The Arena is not signed in, so its model names are not yours. Sign in there and update again to get them.');
         await this.reloadList();
         if (slug === this.slug()) await this.refresh();

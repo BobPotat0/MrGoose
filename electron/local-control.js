@@ -254,7 +254,7 @@ class LocalControl {
         if (!r.ok) fail(r.code || 'SCAN_FAILED', r.note || 'Could not read the challenge.');
         const { models = [] } = r.result;
         const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan: r.result });
-        return { ...saved, models: models.length, seconds: Math.round((Date.now() - started) / 1000), tabs: 1 };
+        return { ...saved, models: models.length, skipped: (r.result.skipped || []).length, waves: (r.result.waves || []).length, seconds: Math.round((Date.now() - started) / 1000), tabs: 1 };
       }
       const open = async () => {
         const tabId = await this.opening(() => this.browser.create(challenge.arenaUrl, { owner }));

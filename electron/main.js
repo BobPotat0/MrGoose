@@ -267,7 +267,8 @@ async function startControl() {
     binding: () => arenaBinding,
     data: async (operation, args) => {
       const response = await fetch(BACKEND_URL + '/api/control/' + operation, { method: 'POST',
-        headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(10000) });
+        headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json' }, body: JSON.stringify(args),
+        signal: AbortSignal.timeout(operation === 'arena_scan_save' ? 60000 : 10000) });   // a whole challenge (every wave) is a large save
       const value = await response.json();
       if (!response.ok) throw Object.assign(new Error(value.message || value.code || 'BACKEND_ERROR'), { code: value.code || 'BACKEND_ERROR' });
       return value;

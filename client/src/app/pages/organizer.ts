@@ -77,9 +77,10 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                 <div class="folder-head">
                   <button class="folder-toggle" type="button" (click)="toggleFolder(g.slug)" [attr.aria-expanded]="openFolders().has(g.slug)" [title]="g.name + (g.wave ? ' · ' + g.wave : '')">
                     <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
-                    <span class="folder-name">{{ g.name }}@if (ctx.scanning().has(g.slug)) { <span class="wave reading"> · reading…</span> } @else if (g.wave) { <span class="wave"> · {{ g.wave }}</span> }</span>
+                    <span class="folder-name">{{ g.name }}@if (g.wave) { <span class="wave"> · {{ g.wave }}</span> }</span>
                   </button>
-                  @if (g.slug === chat.activeSlug()) { <i class="cur-dot" title="Current challenge" aria-label="Current challenge"></i> }
+                  @if (ctx.scanning().has(g.slug)) { <i class="cur-dot reading" role="status" title="Reading from the Arena" aria-label="Reading from the Arena"></i> }
+                  @else if (g.slug === chat.activeSlug()) { <i class="cur-dot" title="Current challenge" aria-label="Current challenge"></i> }
                   <span class="folder-acts">
                     <button type="button" (click)="chat.newChat(g.slug)" [disabled]="chat.uploading()" title="New chat here" [attr.aria-label]="'New chat in ' + g.name"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
                     @if (g.known) { <button type="button" (click)="openMenu($event, g.slug)" title="More" [attr.aria-label]="'More for ' + g.name"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button> }
@@ -632,7 +633,7 @@ export class OrganizerPage implements OnDestroy {
     { value: 'mcp', label: 'MCP', title: 'An external client such as Claude Desktop drives Mr Goose over MCP' },
   ];
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
-  readonly scenarioOptions = computed(() => [{ value: '', label: 'Any scenario' }, ...this.ctx.scenarios().map(s => ({ value: s.code, label: s.name, hint: s.code }))]);
+  readonly scenarioOptions = computed(() => [{ value: '', label: 'Any scenario' }, ...this.ctx.scenarios().map(s => ({ value: s.code, label: s.name, hint: s.code.length <= 10 ? s.code : s.wave }))]);
   readonly modelOptions = computed(() => [{ value: '', label: 'Any target model' }, ...this.ctx.targetModels().map(m => ({ value: m.name, label: m.name }))]);
   /** Agent model for Claude mode (passed to Claude Code as --model). Opus unless the operator picked another. Remembered. */
   readonly claudeModel = signal((() => { try { return localStorage.getItem('mg.claudeModel') || 'opus'; } catch { return 'opus'; } })());

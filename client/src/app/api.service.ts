@@ -166,8 +166,8 @@ export class ApiService {
     fd.append('file', file);
     return firstValueFrom(this.http.post<any>(this.url('/api/import/zip' + (challenge ? '?challenge=' + encodeURIComponent(challenge) : '')), fd));
   }
-  importPageSource(html: string) {
-    return firstValueFrom(this.http.post<any>(this.url('/api/import/page-source'), html, {
+  importPageSource(html: string, challenge = '') {
+    return firstValueFrom(this.http.post<any>(this.url('/api/import/page-source?challenge=' + encodeURIComponent(challenge)), html, {
       headers: { 'Content-Type': 'text/plain' },
     }));
   }

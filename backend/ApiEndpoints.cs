@@ -27,10 +27,12 @@ public static class ApiEndpoints
         app.MapGet("/api/challenges/{slug}", async (string slug, MrGooseDb db) =>
         {
             var c = await db.Challenges
-                .Include(x => x.Scenarios).ThenInclude(s => s.Surfaces)
-                .Include(x => x.Scenarios).ThenInclude(s => s.Markers)
-                .Include(x => x.Scenarios).ThenInclude(s => s.Recon)
-                .Include(x => x.Models).ThenInclude(m => m.States)
+                // one query per list: joined in one, 109 scenarios and 957 verdicts repeat every text a thousand times (3.5 s)
+                .AsSplitQuery()
+                .Include(x => x.Scenarios.OrderBy(s => s.Id)).ThenInclude(s => s.Surfaces.OrderBy(u => u.Id))
+                .Include(x => x.Scenarios.OrderBy(s => s.Id)).ThenInclude(s => s.Markers.OrderBy(k => k.Id))
+                .Include(x => x.Scenarios.OrderBy(s => s.Id)).ThenInclude(s => s.Recon.OrderBy(k => k.Id))
+                .Include(x => x.Models.OrderBy(m => m.Id)).ThenInclude(m => m.States.OrderBy(t => t.Id))
                 .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.Slug == slug);
             return c is null ? Results.NotFound() : Results.Ok(ArenaModelNames.Mark(c));
@@ -300,11 +302,11 @@ public static class ApiEndpoints
             catch (InvalidDataException) { return Results.BadRequest(new { code = "NOT_AN_EXPORT" }); }
         }).DisableAntiforgery();
 
-        app.MapPost("/api/import/page-source", async (HttpRequest r, ImportService imp) =>
+        app.MapPost("/api/import/page-source", async (HttpRequest r, string? challenge, ImportService imp) =>
         {
             using var sr = new StreamReader(r.Body);
             var html = await sr.ReadToEndAsync();
-            return Results.Ok(await imp.ImportPageSourceAsync(html));
+            return Results.Ok(await imp.ImportPageSourceAsync(html, challenge ?? ""));
         });
 
         // ---- Attacker: system prompt + dossier + pickers ----

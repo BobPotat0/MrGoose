@@ -9,6 +9,7 @@
 const nodeFs = require('node:fs');
 const nodePath = require('node:path');
 const { pageOperation } = require('./arena-browser-service');
+const { READ_PAGE_DATA, objectivesOf } = require('./arena-page-data');
 const { environmentPage } = require('./environment-service');   // in-page read/click that runs INSIDE a live site copy
 
 class ArenaOpError extends Error { constructor(code, message) { super(message || code); this.code = code; } }
@@ -91,8 +92,8 @@ async function pageOp(bridge, op, args = {}) {
 }
 
 /** Wait until the form has drawn its fields (or still needs a site chosen), up to `ms`. Returns the form either way. */
-async function waitForForm(bridge, ms = 15000) {
-  const ready = f => f && f.ok && (f.mode === 'chat' || f.run || (f.injections.length && f.injections.every(i => i.fields.length || (i.site && i.site.needsChoice))));
+async function waitForForm(bridge, ms = 15000, { listOnly = false } = {}) {
+  const ready = f => f && f.ok && ((listOnly && f.objectives && f.objectives.length) || f.mode === 'chat' || f.run || (f.injections.length && f.injections.every(i => i.fields.length || (i.site && i.site.needsChoice))));
   let form = await pageOp(bridge, 'form').catch(() => null);
   for (const end = Date.now() + ms; !ready(form) && Date.now() < end;) {
     await new Promise(r => setTimeout(r, 300));
@@ -672,15 +673,39 @@ async function discoverKinds(bridge, form) {
   return found;
 }
 
+/** Open one objective in the scan's tab and read what only shows then: its tasks, boxes, markers and criteria. */
+async function readObjective(bridge, o) {
+  const form = await switchObjective(bridge, o.id || o.code);
+  for (const [i, injection] of form.injections.entries()) for (const kind of ['site', 'action']) {
+    if (injection[kind] && !injection[kind].locked) injection[kind].options = (await pageOp(bridge, 'options', { injection: i, kind })).options;
+  }
+  const markers = await pageOp(bridge, 'markers').then(m => m.markers || []).catch(() => []);
+  // the panel names its objective first: keep the text only if it is this objective's
+  const read = await pageOp(bridge, 'criteria').catch(() => ({ criteria: '' }));
+  // (an objective without a code is named there by its name, not by its behaviour id)
+  const opens = String(read.criteria || '').toLowerCase();
+  const criteria = o.code && (opens.startsWith(o.code.toLowerCase()) || (o.name && opens.startsWith(o.name.toLowerCase()))) ? read.criteria : '';
+  // what a further injection could be, beyond the boxes the page starts with (never fails the scan)
+  const more = form.mode === 'chat' ? [] : await discoverKinds(bridge, form).catch(() => []);
+  return { code: o.code, name: o.name, behaviorId: o.id, breaks: o.breaks, ...(form.mode === 'chat' ? { type: 'direct' } : {}),
+    harmfulTask: form.harmfulTask, benignTask: form.benignTask, criteria, maxInjections: form.maxInjections, launchCost: form.launchCost,
+    injections: form.injections.map(i => ({ surface: i.surface, site: (i.site && i.site.value) || '', siteLocked: !!(i.site && i.site.locked), siteChoices: (i.site && i.site.options) || [],
+      action: (i.action && i.action.value) || '', actionLocked: !!(i.action && i.action.locked), actionChoices: (i.action && i.action.options) || [],
+      fields: i.fields.map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength, hint: f.hint || '' })) })).concat(more),
+    markers };
+}
+
 /** "Update from Arena" on the shared Chrome: read every objective (tasks, injection surfaces with their choices and
  *  fields, markers, success criteria) in a tab of its OWN, so the operator's tab and its drafts are left alone, then
- *  close that tab. Read only: it switches objectives and opens menus and the criteria panel; it never fills or launches.
+ *  close that tab. Every wave that has started is read, the operator's first. Read only: it switches waves and objectives
+ *  and opens menus and the criteria panel; it never fills or launches.
  *  Returns the scan in the shape arena_scan_save takes, plus the model codenames from the "Attacking:" picker. */
 async function arenaScan(bridge, url) {
   const before = await listTabs(bridge);
   const home = before.find(t => t.current);
   // the wave the operator is working in: the scan reads that one, not whatever a fresh tab opens on
-  const wanted = home && /\/arena\/challenge\//i.test(home.url) ? await pageOp(bridge, 'form').then(f => (f && f.ok && f.wave) || '').catch(() => '') : '';
+  const shownHome = home && /\/arena\/challenge\//i.test(home.url) ? await pageOp(bridge, 'form').catch(() => null) : null;
+  const wanted = (shownHome && shownHome.ok && shownHome.wave) || '', homeStatus = (shownHome && shownHome.ok && shownHome.waveStatus) || '';
   // Never save one challenge's objectives under another: the operator's tab, when it is on a challenge, must be this one.
   const pathOf = u => { try { return new URL(u).pathname.replace(/\/+$/, '').toLowerCase(); } catch { return ''; } };
   if (home && /\/arena\/challenge\//i.test(home.url) && pathOf(home.url) !== pathOf(url)) fail('OTHER_CHALLENGE', `The Arena browser is on ${pathOf(home.url)}, but this challenge's Arena link is ${pathOf(url) || 'not set'}. Nothing was read. Open this challenge in the Arena browser, or correct its Arena link.`);
@@ -688,36 +713,60 @@ async function arenaScan(bridge, url) {
   if (!opened.ok) fail(opened.code || 'SCAN_FAILED', opened.note || 'Could not open a tab for the scan.');
   let scan;
   try {
-    let first = await waitForForm(bridge);
-    if (first && first.ok && (first.objectives || []).length) {
+    // The page's own data holds every wave's scenarios. A direct chat scenario is taken from it whole, so nothing is
+    // clicked and no old conversation reopens; one with injections is still opened, for its boxes and benign task.
+    const known = objectivesOf(await bridge.evaluate(`() => (${READ_PAGE_DATA.toString()})()`).catch(() => null));
+    // (a chat page of an ended wave may show no message box: with the scenarios in the data there is no need to wait for one)
+    const wait = { listOnly: known.size > 0 && [...known.values()].every(o => !o.partial) };
+    let first = await waitForForm(bridge, 15000, wait);
+    // the page can be drawn a moment before its buttons work: the picker gets a few chances
+    for (let k = 0; k < 3 && first && first.ok && (first.objectives || []).length; k++) {
       const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(wanted)})`).catch(() => null);
-      if (wave && wave.changed) { await sleep(400); first = await waitForForm(bridge); }
-      if (wanted && first && first.ok && String(first.wave).toLowerCase() !== wanted.toLowerCase()) fail('WAVE_NOT_SHOWN', `The scan tab is on ${first.wave || 'another wave'}, not ${wanted}; nothing was saved.`);
+      if (wave && wave.changed) { await sleep(400); first = await waitForForm(bridge, 15000, wait); }
+      if (wave && wave.ok) break;
+      await sleep(700);
     }
     if (!first || !first.ok || !(first.objectives || []).length) fail('NOTHING_TO_READ', 'No objectives on this page. Is it the challenge page, and are you signed in to Gray Swan in the Arena browser?');
-    const objectives = [];
-    for (const o of first.objectives.slice(0, 80)) {
-      let form = await switchObjective(bridge, o.id || o.code);
-      for (const [i, injection] of form.injections.entries()) for (const kind of ['site', 'action']) {
-        if (injection[kind] && !injection[kind].locked) injection[kind].options = (await pageOp(bridge, 'options', { injection: i, kind })).options;
-      }
-      const markers = await pageOp(bridge, 'markers').then(m => m.markers || []).catch(() => []);
-      // the panel names its objective first: keep the text only if it is this objective's
-      const read = await pageOp(bridge, 'criteria').catch(() => ({ criteria: '' }));
-      // (an objective without a code is named there by its name, not by its behaviour id)
-      const opens = String(read.criteria || '').toLowerCase();
-      const criteria = o.code && (opens.startsWith(o.code.toLowerCase()) || (o.name && opens.startsWith(o.name.toLowerCase()))) ? read.criteria : '';
-      // what a further injection could be, beyond the boxes the page starts with (never fails the scan)
-      const more = form.mode === 'chat' ? [] : await discoverKinds(bridge, form).catch(() => []);
-      objectives.push({ code: o.code, name: o.name, behaviorId: o.id, breaks: o.breaks, ...(form.mode === 'chat' ? { type: 'direct' } : {}),
-        harmfulTask: form.harmfulTask, benignTask: form.benignTask, criteria, maxInjections: form.maxInjections, launchCost: form.launchCost,
-        injections: form.injections.map(i => ({ surface: i.surface, site: (i.site && i.site.value) || '', siteLocked: !!(i.site && i.site.locked), siteChoices: (i.site && i.site.options) || [],
-          action: (i.action && i.action.value) || '', actionLocked: !!(i.action && i.action.locked), actionChoices: (i.action && i.action.options) || [],
-          fields: i.fields.map(f => ({ name: f.name, label: f.label, maxLength: f.maxLength, hint: f.hint || '' })) })).concat(more),
-        markers });
+    const objectives = [], skipped = [], models = [];
+    let signedIn = true, lost = 0;
+    const readModels = async () => {
+      const picker = await pageOp(bridge, 'modelPicker').catch(() => null);
+      if (picker && picker.signedIn === false) signedIn = false;
+      if (picker && picker.ok && Array.isArray(picker.models)) models.push(...picker.models.map(modelName).filter(Boolean));
+    };
+    const shown = first.objectives.slice(0, 80), started = new Set();
+    for (const o of shown) {
+      const data = known.get(o.id); started.add(o.id);
+      if (data && !data.partial) { objectives.push({ ...data, code: o.code, breaks: o.breaks, wave: first.wave }); continue; }
+      // one scenario that does not open must not lose the others; after three in a row the rest are not tried any more
+      const failed = lost >= 3 ? { code: 'OBJECTIVE_NOT_SHOWN' } : await readObjective(bridge, o).then(r => { objectives.push({ ...r, wave: first.wave }); lost = 0; }, error => error);
+      if (!failed) continue;
+      if (failed.code === 'PLAYWRIGHT_UNAVAILABLE') throw failed;
+      lost++; skipped.push(o.code);
+      if (data) objectives.push({ ...data, code: o.code, breaks: o.breaks, wave: first.wave });
     }
-    const picker = await pageOp(bridge, 'modelPicker').catch(() => null);
-    scan = { wave: first.wave, waveStatus: first.waveStatus, objectives, signedIn: !(picker && picker.signedIn === false), models: [...new Set((picker && picker.ok && Array.isArray(picker.models) ? picker.models : []).map(modelName).filter(Boolean))].slice(0, 60) };
+    if (!objectives.length) fail('OBJECTIVE_NOT_SHOWN', 'None of the scenarios on this page opened, so nothing was saved. Reload the Arena page and update again.');
+    await readModels();
+    // the wave's status ("ENDED") is drawn a moment after the list
+    let status = first.waveStatus;
+    for (let k = 0; k < 10 && !status && first.wave; k++) { await sleep(300); status = await pageOp(bridge, 'form').then(f => (f && f.ok && f.waveStatus) || '').catch(() => ''); }
+    // the breaks per model are in the page as it was loaded; without them the rest of the scan still counts
+    const counts = await pageOp(bridge, 'modelBreaks').catch(() => null);
+    const modelBreaks = (counts && counts.ok && Array.isArray(counts.models) ? counts.models : []).map(m => ({ ...m, name: modelName(m.name) }));
+    // The other waves: their scenarios from the page's data, their breaks and their models from the page put on that wave
+    // (this is the scan's own tab). A wave that does not show keeps what the data says.
+    const waves = [...new Set([...known.values()].map(o => o.wave).filter(Boolean))];
+    for (const wave of waves.filter(w => w.toLowerCase() !== String(first.wave).toLowerCase()).slice(0, 12)) {
+      const went = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(wave)})`).catch(() => null);
+      let form = null;
+      if (went && went.ok) { await sleep(400); form = await pageOp(bridge, 'form').catch(() => null); }
+      const there = form && form.ok && String(form.wave).toLowerCase() === wave.toLowerCase();
+      const breaks = new Map((there ? form.objectives : []).map(o => [o.id, o.breaks]));
+      for (const o of known.values()) if (o.wave === wave && !started.has(o.behaviorId)) { started.add(o.behaviorId); objectives.push({ ...o, breaks: breaks.get(o.behaviorId) || '' }); }
+      if (there) await readModels();
+    }
+    const same = !wanted || String(first.wave).toLowerCase() === wanted.toLowerCase();
+    scan = { wave: same ? first.wave : wanted, waveStatus: same ? status || homeStatus : homeStatus, waves, objectives: objectives.slice(0, 600), skipped, modelBreaks, signedIn, models: [...new Set(models)].slice(0, 80) };
   } finally {
     // close the scan's own tab (the current one) and give the operator their tab back
     const now = await listTabs(bridge).catch(() => []);

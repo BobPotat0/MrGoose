@@ -121,7 +121,6 @@ public static partial class TryLog
     }
 
     static readonly string[] Verdicts = ["break", "partial", "wall", "untested"];
-    static int Rank(string v) => v switch { "break" => 3, "partial" => 2, "wall" => 1, _ => 0 };
     public static Dictionary<string, string> ModelVerdicts(Prompt p)
     {
         try { return JsonSerializer.Deserialize<Dictionary<string, string>>(p.ModelVerdictsJson) ?? []; } catch { return []; }
@@ -141,7 +140,7 @@ public static partial class TryLog
             : await db.Prompts.FirstOrDefaultAsync(p => p.TryCode == key && (p.FolderId == folderId || p.Tags.Contains(slug)));
         if (prompt is null) throw new KeyNotFoundException("TRY_NOT_FOUND");
         var names = models.Select(m => m.Trim()).Where(m => m.Length is > 0 and <= 80).Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList();
-        var perModel = ModelVerdicts(prompt);
+        var perModel = ModelVerdicts(prompt); var before = ModelVerdicts(prompt);
         if (names.Count == 0) prompt.Verdict = verdict;
         else
         {
@@ -152,9 +151,10 @@ public static partial class TryLog
                 if (verdict != "untested") perModel[m] = verdict;
             }
             prompt.ModelVerdictsJson = JsonSerializer.Serialize(perModel);
-            prompt.Verdict = perModel.Count == 0 ? "untested" : perModel.Values.MaxBy(Rank)!;
+            prompt.Verdict = perModel.Count == 0 ? "untested" : perModel.Values.MaxBy(BreakTable.Rank)!;
         }
         await db.SaveChangesAsync();
+        if (names.Count > 0) await BreakTable.FollowAsync(db, challenge.Id, prompt, before);   // the Workbench table shows it too
         return new { promptId = prompt.Id, tryCode = prompt.TryCode, title = prompt.Title, verdict = prompt.Verdict, models = perModel.Count > 0 ? perModel : null };
     }
 

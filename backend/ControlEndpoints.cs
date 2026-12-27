@@ -157,6 +157,7 @@ public static class ControlEndpoints
                             ? ms.EnumerateArray().Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").ToList() : [];
                         var marked = await TryLog.MarkAsync(db, S("challengeSlug"), S("try"), S("verdict"), models);
                         await hub.Clients.All.SendAsync("organizerChanged", new { kind = "prompt", id = marked.GetType().GetProperty("promptId")!.GetValue(marked)!.ToString()! });
+                        await hub.Clients.All.SendAsync("organizerChanged", new { kind = "challenge", id = S("challengeSlug") });   // its table changed
                         return Results.Ok(marked);
                     }
                     catch (KeyNotFoundException ex) { return Results.NotFound(new { code = ex.Message, message = ex.Message == "TRY_NOT_FOUND" ? "No try with that code in this challenge. tries_history lists the codes." : ex.Message }); }
