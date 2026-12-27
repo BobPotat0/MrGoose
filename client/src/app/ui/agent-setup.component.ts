@@ -1,6 +1,6 @@
 import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService } from '../api.service';
+import { ApiService, keySaveError } from '../api.service';
 import { ToastService } from '../toast.service';
 import { ClaudeStatus } from '../models';
 
@@ -137,7 +137,7 @@ export class AgentSetupComponent {
       this.keyDraft = ''; this.hasKey.set(true); this.revealKey.set(false);
       this.toast.ok('Key saved (encrypted)');
       this.changed.emit();
-    } catch { this.toast.err('Could not save the key.'); }
+    } catch (error) { this.toast.err(keySaveError(error)); }
     finally { this.saving.set(false); }
   }
 

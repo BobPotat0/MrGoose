@@ -679,7 +679,10 @@ public static class ApiEndpoints
             // prefix (legacy sk-abl- → abliterator) else OpenRouter.
             var entered = (dto.BaseUrl ?? "").Trim().TrimEnd('/');
             var baseUrl = entered.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? entered : Services.KeyStore.InferBaseUrl(plain);
-            var k = new OpenRouterKey { Name = string.IsNullOrWhiteSpace(dto.Name) ? "key" : dto.Name.Trim(), Secret = Services.KeyStore.Protect(plain), Active = first, BaseUrl = baseUrl };
+            string secret;
+            try { secret = Services.KeyStore.Protect(plain); }
+            catch (InvalidOperationException) { return Results.Conflict(new { code = "KEY_STORAGE_UNAVAILABLE" }); }   // e.g. Linux without an unlocked keyring
+            var k = new OpenRouterKey { Name = string.IsNullOrWhiteSpace(dto.Name) ? "key" : dto.Name.Trim(), Secret = secret, Active = first, BaseUrl = baseUrl };
             db.OpenRouterKeys.Add(k); await db.SaveChangesAsync();
             return Results.Ok(new { k.Id });
         });

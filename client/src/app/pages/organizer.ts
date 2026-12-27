@@ -2,7 +2,7 @@ import { Component, ElementRef, OnDestroy, ViewChild, computed, effect, inject, 
 import { FormsModule } from '@angular/forms';
 import { BackendService } from '../backend.service';
 import { ArenaService } from '../arena.service';
-import { ApiService } from '../api.service';
+import { ApiService, keySaveError } from '../api.service';
 import { ToastService } from '../toast.service';
 import { OrganizerChatStore, ViewItem } from '../organizer-chat.store';
 import type { ConfirmCard } from '../organizer-chat-history';
@@ -755,7 +755,7 @@ export class OrganizerPage implements OnDestroy {
       const keys = await this.api.keys();
       if (!keys.some(k => k.active)) await this.api.activateKey(id);
       this.keyDraft = ''; this.hasKey.set(true); this.toast.ok('Key saved (encrypted)');
-    } catch { this.toast.err('Could not save the key'); }
+    } catch (error) { this.toast.err(keySaveError(error)); }
     finally { this.savingKey.set(false); }
   }
   // While a setup card is showing (or OpenCode's model list may be incomplete), re-check every few seconds and whenever the window regains focus.

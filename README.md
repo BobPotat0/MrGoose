@@ -22,9 +22,7 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux%20(AppImage)-b6f23d?style=for-the-badge" alt="Download for Linux (AppImage)"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-linux-x64.deb"><img src="https://img.shields.io/badge/Download-Linux%20(.deb)-b6f23d?style=for-the-badge" alt="Download for Linux (.deb)"></a>
-  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · Linux x64 · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
+  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
 </p>
 
 ## Features
@@ -50,7 +48,7 @@ xattr -dr com.apple.quarantine /Applications/MrGoose.app
 
 **Linux (x64).** Use either package:
 
-- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (bundles the static AppImage runtime so FUSE 3 and FUSE 2 both work out of the box without `libfuse2`; pass `--no-sandbox` on Ubuntu 24.04+ if AppArmor restricts unprivileged user namespaces, or `APPIMAGE_EXTRACT_AND_RUN=1` in FUSE-less containers).
+- **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (bundles the static AppImage runtime so FUSE 3 and FUSE 2 both work out of the box without `libfuse2`; Chromium's sandbox is turned off only on systems that block it, such as Ubuntu 24.04+; use `APPIMAGE_EXTRACT_AND_RUN=1` in FUSE-less containers).
 - **Debian / Ubuntu (`.deb`):** `sudo apt install ./MrGoose-<version>-linux-x64.deb` (installs to `/opt/MrGoose` and adds a desktop launcher).
 
 Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, download new versions from the releases page for now.

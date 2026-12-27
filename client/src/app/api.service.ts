@@ -9,6 +9,13 @@ import {
   SourceLinkDto, SourceDocDto, QuickActionDto,
 } from './models';
 
+/** What to tell the user when their API key could not be saved. */
+export function keySaveError(error: any): string {
+  return error?.error?.code === 'KEY_STORAGE_UNAVAILABLE'
+    ? 'This computer\'s password storage is locked or missing, so the key was not saved. Unlock it (on Linux: GNOME Keyring or KWallet) and restart Mr Goose.'
+    : 'Could not save the key.';
+}
+
 /** Typed REST wrapper over the C# backend. Methods return Promises for easy async/await in pages. */
 @Injectable({ providedIn: 'root' })
 export class ApiService {

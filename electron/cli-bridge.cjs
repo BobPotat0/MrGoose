@@ -65,6 +65,8 @@ function onPath(names, env = process.env) {
 }
 
 const LINUX_TERMINALS = ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'xterm'];
+/** The option that means "run the rest of this line", where it is not -e (xfce4-terminal's -e takes a single string). */
+const TERMINAL_RUN = { 'gnome-terminal': '--', 'xfce4-terminal': '-x' };
 
 /** The first terminal program installed on this Linux: { name, path }, or null. */
 function findLinuxTerminal(env = process.env, fallbackDirs = ['/usr/bin', '/bin', '/usr/local/bin']) {
@@ -264,7 +266,7 @@ class CliBridge {
       else {
         const terminal = findLinuxTerminal(this.env);
         if (!terminal) return { ok: false, code: 'SPAWN_FAILED', message: `No supported terminal emulator was found (tried ${LINUX_TERMINALS.join(', ')}).` };
-        run(terminal.path, [terminal.name === 'gnome-terminal' ? '--' : '-e', 'sh', script]);
+        run(terminal.path, [TERMINAL_RUN[terminal.name] ?? '-e', 'sh', script]);
       }
     } catch (error) { return { ok: false, code: 'SPAWN_FAILED', message: String(error.message).slice(0, 200) }; }
     return { ok: true };

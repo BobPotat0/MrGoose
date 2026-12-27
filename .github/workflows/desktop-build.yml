@@ -12,11 +12,6 @@ on:
           - linux
           - win
           - mac
-      release_tag:
-        description: 'Optional release tag (e.g. v1.1.0) to attach built installers to; leave empty for artifact-only build'
-        required: false
-        default: ''
-        type: string
   push:
     branches: ['codex/desktop-distribution']
     tags: ['v*']
@@ -54,16 +49,7 @@ jobs:
       - name: Verify runner architecture
         run: node -e "if(process.arch!=='${{ matrix.arch }}') throw Error('Runner architecture does not match the package')"
       - name: Validate release tag
-        env:
-          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}
-        run: |
-          node -e "
-            const tag = process.env.TARGET_TAG || '';
-            if (!tag) process.exit(0);
-            if (!/^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(tag)) throw Error('Invalid release tag format: ' + tag);
-            const expected = 'v' + require('./package.json').version;
-            if (tag !== expected) throw Error('Release tag (' + tag + ') must match package.json version (' + expected + ')');
-          "
+        run: node -e "if(process.env.GITHUB_REF_TYPE==='tag' && process.env.GITHUB_REF_NAME!=='v'+require('./package.json').version) throw Error('Release tag must match package.json version')"
       - run: npm --prefix client ci
       - name: Build package (never publishes)
         run: node scripts/build-desktop.cjs ${{ matrix.platform }} ${{ matrix.arch }}
@@ -78,11 +64,11 @@ jobs:
         if: matrix.platform == 'mac'
         run: codesign --verify --deep --strict --verbose=2 release/mac*/MrGoose.app
       - name: Attach the installers to the release
-        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}
+          TARGET_TAG: ${{ github.ref_name }}
           MATRIX_PLATFORM: ${{ matrix.platform }}
         run: |
           notes="docs/release-notes/$TARGET_TAG.md"

@@ -1,7 +1,7 @@
 import { Component, Injectable, OnDestroy, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { ApiService } from './api.service';
+import { ApiService, keySaveError } from './api.service';
 import { BackendService } from './backend.service';
 import { ContextStore } from './context.store';
 import { OrganizerChatStore } from './organizer-chat.store';
@@ -91,9 +91,10 @@ const PIXELS = GOOSE.flatMap(([x, y, w]) => Array.from({ length: w }, (_, i) => 
               } @else {
                 <form class="wl-field" (submit)="saveKey($event)">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg>
-                  <input name="key" type="password" [(ngModel)]="keyDraft" placeholder="sk-or-…" aria-label="OpenRouter key" autocomplete="off" spellcheck="false" />
+                  <input name="key" type="password" [(ngModel)]="keyDraft" (ngModelChange)="keyError.set('')" placeholder="sk-or-…" aria-label="OpenRouter key" autocomplete="off" spellcheck="false" />
                   <button class="btn primary" type="submit" [disabled]="!keyDraft.trim() || busy()">Save</button>
                 </form>
+                @if (keyError()) { <p class="wl-err" role="alert">{{ keyError() }}</p> }
               }
             }
             <div class="wl-foot">
@@ -151,6 +152,7 @@ export class WelcomeComponent implements OnDestroy {
   readonly leaving = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
+  readonly keyError = signal('');
   readonly mode = signal<'claude' | 'direct'>(window.mrgoose?.claude ? 'claude' : 'direct');
   readonly claude = signal<ClaudeStatus | null>(null);
   readonly hasKey = signal(false);
@@ -189,7 +191,7 @@ export class WelcomeComponent implements OnDestroy {
       const { id } = await this.api.addKey('main', value);
       if (!(await this.api.keys()).some(k => k.active)) await this.api.activateKey(id);
       this.keyDraft = ''; this.hasKey.set(true);
-    } catch { /* stays on the field */ }
+    } catch (error) { this.keyError.set(keySaveError(error)); }   // the draft stays on the field
     finally { this.busy.set(false); }
   }
 

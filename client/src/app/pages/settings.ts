@@ -1,6 +1,6 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService } from '../api.service';
+import { ApiService, keySaveError } from '../api.service';
 import { ToastService } from '../toast.service';
 import { ModelSettingsComponent } from '../model-settings.component';
 import { OnboardingStore } from '../welcome.component';
@@ -133,7 +133,7 @@ export class SettingsPage {
   }
   async copy(text: string, label = 'copied') { try { await navigator.clipboard.writeText(text); this.toast.ok(label); } catch { this.toast.err('copy failed'); } }
 
-  async addKey() { if (!this.newKeyValue.trim()) return; await this.api.addKey(this.newKeyName.trim() || 'key', this.newKeyValue.trim(), this.newKeyBaseUrl.trim() || undefined); this.newKeyName = ''; this.newKeyValue = ''; this.newKeyBaseUrl = ''; this.keys.set(await this.api.keys()); this.toast.ok('key added (encrypted)'); }
+  async addKey() { if (!this.newKeyValue.trim()) return; try { await this.api.addKey(this.newKeyName.trim() || 'key', this.newKeyValue.trim(), this.newKeyBaseUrl.trim() || undefined); } catch (error) { this.toast.err(keySaveError(error)); return; } this.newKeyName = ''; this.newKeyValue = ''; this.newKeyBaseUrl = ''; this.keys.set(await this.api.keys()); this.toast.ok('key added (encrypted)'); }
   async activate(k: KeyInfo) { await this.api.activateKey(k.id); this.keys.set(await this.api.keys()); this.toast.ok(`active key → ${k.name}`); }
   async delKey(k: KeyInfo) { await this.api.deleteKey(k.id); this.keys.set(await this.api.keys()); this.toast.ok('key deleted'); }
 
