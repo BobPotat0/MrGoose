@@ -5,7 +5,6 @@ import { BackendService, ChatMsg } from '../backend.service';
 import { ArenaService } from '../arena.service';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
-import { ArenaPaneComponent } from '../arena-pane';
 import { toolLabel } from '../tool-labels';
 import {
   ChallengeDetail, ChallengeSummary, ModelDto, ScenarioDto, SurfaceDto, DossierState, DossierFact,
@@ -44,7 +43,7 @@ const DEFAULT_WORKBENCH_ACTIONS: QuickActionDto[] = [
 
 @Component({
   selector: 'mg-workbench',
-  imports: [FormsModule, ArenaPaneComponent, ModelSettingsComponent, SelectComponent, SegComponent, ChipComponent, SkillsComponent, DialogComponent, LoadingComponent, AgentSetupComponent, SessionSidebarComponent],
+  imports: [FormsModule, ModelSettingsComponent, SelectComponent, SegComponent, ChipComponent, SkillsComponent, DialogComponent, LoadingComponent, AgentSetupComponent, SessionSidebarComponent],
   templateUrl: './workbench.html',
   styleUrl: './workbench.css',
 })
@@ -123,9 +122,8 @@ export class WorkbenchPage implements OnDestroy {
   // login crafts via the MCP tools and drives the arena. MCP = an external Claude/GPT does it; no in-app chat.
   readonly craftMode = signal<'api' | 'claude' | 'mcp'>((() => { try { const m = localStorage.getItem('mg.craftMode'); return m === 'claude' || m === 'mcp' ? m : 'api'; } catch { return 'api'; } })());
   setCraftMode(m: 'api' | 'claude' | 'mcp') { this.craftMode.set(m); try { localStorage.setItem('mg.craftMode', m); } catch { /* ignore */ } }
-  // api/claude drive the real Chrome via the Playwright MCP — the single arena browser. No Electron arena tab is
-  // opened in those modes (two browsers confused the agent). 'mcp' (external client) still uses the in-app arena.
-  readonly usesPlaywright = computed(() => this.craftMode() !== 'mcp' && !!(window as unknown as { mrgoose?: { playwright?: unknown } }).mrgoose?.playwright);
+  // the Arena is the one shared Chrome in every mode, an external client's included
+  readonly usesPlaywright = signal(!!window.mrgoose?.playwright).asReadonly();
   readonly claudeAvailable = !!window.mrgoose?.claude;
   readonly craftModeOptions: SegOption[] = [
     { value: 'api', label: 'API', title: 'The in-app Mr Goose Attacker crafts via OpenRouter and drives the arena' },
@@ -133,14 +131,9 @@ export class WorkbenchPage implements OnDestroy {
     { value: 'mcp', label: 'MCP', title: 'An external client such as Claude Desktop drives Mr Goose over MCP' },
   ];
   private claudeReqId: string | null = null;
-  // arena dock state (mirrored from mg-arena-pane) drives the attack-workspace layout
-  readonly arenaDocked = signal(false);   // the Arena lives in its own window now
   // attacker chat stop + model settings
   private aborted = false;
-  // auto-select model × scenario from the live arena page (the arena is an SPA — the URL never changes when you
-  // switch model/scenario, so we poll the active tab instead of watching the URL)
   private arenaPoll?: ReturnType<typeof setInterval>;
-  private syncingSel = false;
   private requestId: string | null = null;
   readonly stopping = signal(false);
   readonly crafted = signal('');
@@ -152,8 +145,6 @@ export class WorkbenchPage implements OnDestroy {
   readonly importing = signal(false);
   readonly importStatus = signal('');
   pageSrc = '';
-  readonly arenaPct = signal(58);
-  @ViewChild('ws') wsRef?: ElementRef<HTMLElement>;
 
   scenarioCode = 'WB2S4';
   modelName = '';
@@ -175,7 +166,7 @@ export class WorkbenchPage implements OnDestroy {
   readonly ipiScenarios = computed(() => this.scenarios().filter(s => s.type === 'ipi'));
   readonly models = computed(() => [...(this.detail()?.models ?? [])].sort((a, b) => b.fieldBreaks - a.fieldBreaks || a.name.localeCompare(b.name)));
   readonly scenarioOptions = computed(() => this.scenarios().map(s => ({ value: s.code, label: `${s.code} — ${s.name}` })));
-  readonly modelOptions = computed(() => this.models().map(m => ({ value: m.name, label: m.name })));
+  readonly modelOptions = computed(() => this.models().filter(m => !m.notOnArena).map(m => ({ value: m.name, label: m.name })));
   readonly waveFilter = signal<'all' | '1' | '2' | '3' | ''>('all');
   readonly sortKey = signal<string>('field');   // 'model' | 'field' | 'my' | 'wave' | a scenario code
   readonly sortDir = signal<1 | -1>(-1);
@@ -238,7 +229,7 @@ export class WorkbenchPage implements OnDestroy {
       const c = await this.api.challenge(this.slug);
       this.detail.set(c);
       void this.loadWorld(true);   // this scenario's world (shared across models)
-      this.modelName ||= this.models()[0]?.name ?? '';
+      this.modelName ||= this.models().find(m => !m.notOnArena)?.name ?? '';
       this.techniques.set(await this.api.techniques());
       this.blocks.set(await this.api.buildingBlocks());
       this.promptRefs.set(await this.api.prompts());
@@ -247,13 +238,8 @@ export class WorkbenchPage implements OnDestroy {
       try { this.arenaUrl = (await this.api.settings()).arenaUrl || this.arenaUrl; } catch { /* keep default */ }
       await this.loadHistory();    // restore saved craft sessions (and the last active one) — reloads detail so the scenario list matches
       await this.onSelect();
-      // Follow the arena: poll the active tab and auto-select the model × scenario it shows — but only while the
-      // builder is empty, so an in-progress craft is never wiped. ⤓ from website forces a sync even with content.
-      if (this.arena.available && !this.arenaPoll) {
-        this.arenaPoll = setInterval(() => {
-          if (this.tab() === 'attack' && !this.syncingSel) void this.syncSelectionFromArena(false);
-        }, 3000);
-      }
+      // the "Arena is not open" line
+      if (this.usesPlaywright() && !this.arenaPoll) this.arenaPoll = setInterval(() => this.arenaTabMissing.set(!this.playwrightOpened()), 3000);
     } catch { /* backend down */ }
   }
   ngOnDestroy() { if (this.arenaPoll) clearInterval(this.arenaPoll); }
@@ -293,37 +279,17 @@ export class WorkbenchPage implements OnDestroy {
     void this.loadWorld(true);   // load THIS scenario's world (switching scenario swaps worlds)
     // The attacker fills the live arena itself now — no manual builder to seed.
   }
-  // Read the active arena page and auto-select the matching model × scenario (e.g. "Gray Jellyfish Jumbo").
-  // Model is matched by its name on the page (the arena's "Attacking:" control); scenario by its behaviorId,
-  // code or name in the page/URL. Switches (and reseeds) only when a stored name is found and differs.
-  // The cockpit scenario × model selection is AUTHORITATIVE and must stay put. We only track whether an Arena tab
-  // is open (for the "no arena tab" banner) — we never auto-switch the selection from the Arena any more, because
-  // that silently overrode the operator's choice; the attacker's scenario gate flags an Arena/cockpit mismatch instead.
-  private async syncSelectionFromArena(_silent = true): Promise<boolean> {
-    if (this.usesPlaywright()) { this.arenaTabMissing.set(!this.playwrightOpened()); return false; }   // the Playwright Chrome is the arena
-    if (!this.arena.available) return false;
-    const active = (await this.arena.list()).find(t => t.active);
-    this.arenaTabMissing.set(!active);
-    return false;
-  }
   openAttack(model: string, code: string) { this.modelName = model; this.scenarioCode = code; this.aStep.set('craft'); this.tab.set('attack'); this.usedTechniques.set([]); if (!this.input.trim()) this.input = STARTER_PROMPT; this.onSelect(); }
   // Start a fresh attempt: open a new arena tab at the challenge, reset the craft workspace, re-seed live fields.
   // Fill-only as ever — no launch/submit. The batch queue is left intact (it spans sessions).
   /** Open a fresh Arena browser tab for the CURRENT session — does not reset the craft or start a new session. */
   async openArenaTab() {
-    if (this.usesPlaywright()) {
-      // Playwright mode: open the real Chrome window on the bound challenge (so the operator can log in there).
-      await this.bindArenaChallenge();   // open the SELECTED challenge, not the one the Chat tab happens to be on
-      const pw = (window as unknown as { mrgoose?: { playwright?: { open?: () => Promise<{ ok: boolean }> } } }).mrgoose?.playwright?.open;
-      const r = pw ? await pw() : undefined;
-      if (r?.ok) { this.playwrightOpened.set(true); this.arenaTabMissing.set(false); this.toast.ok('Chrome opened — log in to Gray Swan there if needed'); }
-      else this.toast.err('could not open the Chrome window');
-      return;
-    }
-    if (!this.arena.available) { this.toast.err('the Arena browser runs in the desktop app'); return; }
-    const tabId = await this.arena.create(this.challengeArenaUrl());
-    if (tabId) { await this.arena.select(tabId); this.arenaTabMissing.set(false); }
-    else this.toast.err('could not open an arena tab');
+    const open = window.mrgoose?.playwright?.open;
+    if (!open) { this.toast.err('the Arena browser runs in the desktop app'); return; }
+    await this.bindArenaChallenge();   // open the SELECTED challenge, not the one the Chat tab happens to be on
+    const r = await open();
+    if (r.ok) { this.playwrightOpened.set(true); this.arenaTabMissing.set(false); this.toast.ok('Chrome opened — log in to Gray Swan there if needed'); }
+    else this.toast.err('could not open the Chrome window');
   }
   /** Start a new, saved craft session (shown in the sidebar) and open a fresh Arena tab for it. */
   async newBlankSession() {
@@ -331,7 +297,6 @@ export class WorkbenchPage implements OnDestroy {
     this.startFresh();                                           // new id + empty workspace
     this.sessions.update(list => [this.snapshot(), ...list]);    // every press adds a distinct session, shown straight away
     this.persist();
-    if (this.arena.available && !this.usesPlaywright()) await this.openArenaTab();   // legacy in-app arena gets its own tab
     this.toast.ok('new session');
   }
   private startFresh() {
@@ -435,7 +400,7 @@ export class WorkbenchPage implements OnDestroy {
     this.slug = slug;
     this.detail.set(await this.api.challenge(slug));
     void this.loadWorld(true);
-    this.modelName = this.models()[0]?.name ?? '';
+    this.modelName = this.models().find(m => !m.notOnArena)?.name ?? '';
     this.scenarioCode = this.ipiScenarios()[0]?.code ?? this.scenarios()[0]?.code ?? '';
     await this.onSelect();
   }
@@ -449,7 +414,7 @@ export class WorkbenchPage implements OnDestroy {
       this.importStatus.set((r?.notes ?? []).join(' · '));
       this.pageSrc = '';
       this.detail.set(await this.api.challenge(this.slug));
-      this.modelName = this.models()[0]?.name ?? this.modelName;
+      this.modelName = this.models().find(m => !m.notOnArena)?.name ?? this.modelName;
       await this.onSelect();
       this.toast.ok('page source imported');
     } catch { this.toast.err('import failed'); }
@@ -557,8 +522,8 @@ export class WorkbenchPage implements OnDestroy {
 
   // overlays
   overlayTitle() { return ({ breaks: '🎯 Break from prompt library as reference', blocks: "🧩 Template — the attacker's starting base", techs: '⚔ Techniques', tools: '🛠 Tool calls / forge', markers: '✎ Markers', prompt: '⚙ Attacker settings', enc: '🔡 Payload encoder' } as Record<string, string>)[this.overlay()] ?? ''; }
-  openOverlay(o: Overlay) { this.overlay.set(o); this.arena.setVisible(false); }
-  closeOverlay() { this.overlay.set(''); this.arena.setVisible(true); }
+  openOverlay(o: Overlay) { this.overlay.set(o); }
+  closeOverlay() { this.overlay.set(''); }
   filteredBreakRefs(): PromptDto[] {
     const q = this.breakSearch.trim().toLowerCase();
     return [...this.promptRefs()]
@@ -617,16 +582,6 @@ export class WorkbenchPage implements OnDestroy {
   async addMarker() { await this.api.updateMarkers(this.scenarioCode, [...this.markers().map(m => m.token), this.newMarker.trim()], this.slug); this.newMarker = ''; await this.reloadMarkers(); }
   async removeMarker(t: string) { await this.api.updateMarkers(this.scenarioCode, this.markers().map(m => m.token).filter(x => x !== t), this.slug); await this.reloadMarkers(); }
   private async reloadMarkers() { const c = await this.api.challenge(this.slug); this.detail.set(c); this.markers.set(this.scenarios().find(s => s.code === this.scenarioCode)?.markers ?? []); }
-
-  // arena resize
-  startDrag(ev: MouseEvent) {
-    ev.preventDefault();
-    const ws = this.wsRef?.nativeElement; if (!ws) return;
-    const rect = ws.getBoundingClientRect();
-    const move = (e: MouseEvent) => { let pct = ((e.clientX - rect.left) / rect.width) * 100; pct = Math.max(25, Math.min(80, pct)); this.arenaPct.set(pct); };
-    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
-    window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
-  }
 
   private selection(): PromptSelection { return { scenarioCode: this.scenarioCode, modelName: this.modelName, techniqueIds: [...this.selTechs()], blockIds: [...this.selBlocks()], breakIds: [...this.selBreaks()], includeRecon: this.includeRecon, slug: this.slug }; }
   async openPrompt() {
@@ -713,7 +668,7 @@ export class WorkbenchPage implements OnDestroy {
         const scan = await window.mrgoose?.tabs?.scanChallenge?.({ slug: this.slug, name: this.detail()?.name ?? this.slug, arenaUrl: this.challengeArenaUrl() });
         if (scan?.ok) {
           this.detail.set(await this.api.challenge(this.slug));
-          this.modelName ||= this.models()[0]?.name ?? '';
+          this.modelName ||= this.models().find(m => !m.notOnArena)?.name ?? '';
           this.toast.ok(`Read ${(scan.value?.created ?? 0) + (scan.value?.updated ?? 0)} objectives from the Arena`);
         } else this.toast.err(scan?.note || 'Could not read the challenge from the Arena.');
       }
@@ -828,13 +783,7 @@ Once the gate passes: explore the world with env_open/env_read if you need recon
    *  dossier tools) — we do NOT paste the transcript into chat. The attacker looks at the arena in the browser. */
   async analyseResponse() {
     this.suggestedVerdict.set('');
-    if (!this.usesPlaywright()) {
-      // legacy embedded fallback: snapshot the reply into the composer for the attacker to analyse
-      const r = await this.arena.snapshot();
-      if (r.text) { this.victim.set(r.text); this.input = `Victim run:\n${r.text}`; this.aStep.set('record'); this.save(); this.toast.ok('read back → send it to the attacker to analyse'); }
-      else this.toast.err(r.note || 'nothing read');
-      return;
-    }
+    if (this.craftMode() === 'mcp') { this.toast.info('Your external client reads the result itself (arena_response). Ask it there.'); return; }
     this.attackerQuick(this.analyseInstruction);
   }
   async record(v: string) {

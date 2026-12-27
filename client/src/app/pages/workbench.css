@@ -284,11 +284,6 @@
   flex: 1;
   min-height: 0;
 }
-.arena-panel {
-  flex: 0 0 auto;
-  min-width: 300px;
-  max-width: calc(100% - 350px);
-}
 .craft-panel {
   flex: 1;
   min-width: 320px;
@@ -296,16 +291,6 @@
 }
 .craft-panel > .card {
   margin: 0;
-}
-.splitter {
-  flex: 0 0 6px;
-  cursor: col-resize;
-  background: var(--surface-3);
-  border-radius: 4px;
-  margin: 0 9px;
-}
-.splitter:hover {
-  background: var(--lime);
 }
 .source-grid {
   display: grid;
@@ -437,14 +422,6 @@
     display: grid;
     grid-template-columns: 1fr;
     gap: 18px;
-  }
-  .arena-panel {
-    max-width: none;
-    min-width: 0;
-    min-height: 500px;
-  }
-  .splitter {
-    display: none;
   }
   .craft-panel {
     min-width: 0;

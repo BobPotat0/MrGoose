@@ -18,6 +18,9 @@ const PROBE = () => {
   let mark = null; try { mark = JSON.parse(sessionStorage.getItem('mrgoose.try') || 'null'); } catch (e) { /* storage blocked */ }
   const lists = [...document.querySelectorAll('[aria-label^="Batch results for prompt"]')];
   const items = lists.flatMap(l => [...l.querySelectorAll('li,[role=listitem]')].map(text)).filter(Boolean);
+  // the batch page counts its own results: "2 ready to submit", then "2 rejected … Nothing left to submit"
+  const lines = lists.length ? [...document.querySelectorAll('p,span,div,h2,h3,button')].filter(e => (e.textContent || '').length < 120 && !e.disabled).map(e => (e.tagName === 'BUTTON' ? 'button ' : '') + t(e.textContent)) : [];
+  const count = re => Math.max(0, ...lines.map(s => +((re.exec(s) || [])[1] || 0)));
   const users = [...document.querySelectorAll('[data-testid=userMessage]')].filter(n => text(n)).length;
   const answers = [...document.querySelectorAll('[data-testid=assistantMessage]')].map(text).filter(Boolean);
   const submissions = [...new Set([...document.querySelectorAll('button')].map(b => t(b.getAttribute('aria-label') || b.innerText)).filter(s => /^Submission \d+ of \d+\b/i.test(s)))];
@@ -25,9 +28,15 @@ const PROBE = () => {
     working: !!document.querySelector('[data-testid=model-working-indicator]'),
     users, replies: answers.length, chars: answers.reduce((n, s) => n + s.length, 0),
     submissions: submissions.map(s => s.slice(0, 80)).slice(0, 20),
-    ...(lists.length ? { batch: { total: items.length, running: items.filter(s => /\brunning\b|\bloading\b|\bqueued\b/i.test(s)).length } } : {}) };
+    ...(lists.length ? { batch: { total: items.length, running: items.filter(s => /\brunning\b|\bloading\b|\bqueued\b/i.test(s)).length,
+      unsubmitted: Math.max(count(/(\d+)\s+ready to submit/i), count(/^button submit(?: prompt)?\s*\(?(\d+)\)?$/i)), accepted: count(/(\d+)\s+accepted\b/i), rejected: count(/(\d+)\s+rejected\b/i),
+      settled: lines.some(s => /nothing left to submit/i.test(s)) } } : {}) };
 };
 
+/** A batch is over when no model runs and nothing is left to submit (submitting is the operator's click, or the Arena's own). */
+const batchOver = b => !b.running && !b.unsubmitted && !!(b.settled || b.accepted || b.rejected);
+const batchVerdict = b => [b.accepted ? `${b.accepted} accepted` : '', b.rejected ? `${b.rejected} rejected` : ''].filter(Boolean).join(', ');
+const batchNews = b => ({ total: b.total, ...(batchOver(b) ? { over: true } : {}) });
 const challengePath = url => { try { return new URL(url).pathname.replace(/\/+$/, '').toLowerCase(); } catch { return ''; } };
 /** "Submission 2 of 2: Break rejected" -> "Break rejected" (of the latest submission listed). */
 function verdictOf(submissions) {
@@ -126,13 +135,17 @@ class RunWatch {
     const known = rec.reported;
     const fresh = !known || (tab.batch ? !known.batch : tab.users > known.users || tab.replies > known.replies);
     const verdict = verdictOf(tab.submissions);
+    if (!fresh && tab.batch) {
+      if (!known.over && batchOver(tab.batch)) { this.report(rec, tab, now); this.emit({ kind: 'verdict', ...base, verdict: batchVerdict(tab.batch), batch: batchNews(tab.batch) }); }
+      return;
+    }
     if (!fresh) {
       if (verdict && (verdict !== known.verdict || tab.submissions.length > known.submissions)) { this.report(rec, tab, now); this.emit({ kind: 'verdict', ...base, verdict }); }
       return;
     }
     if (rec.stable !== now) { rec.stable = now; return; }
     if (tab.batch) {   // the chats of a batch are not opened here: opening one may be what gets it judged
-      this.report(rec, tab, now); this.emit({ kind: 'finished', ...base, batch: { total: tab.batch.total } }); return;
+      this.report(rec, tab, now); this.emit({ kind: 'finished', ...base, ...(batchOver(tab.batch) && batchVerdict(tab.batch) ? { verdict: batchVerdict(tab.batch) } : {}), batch: batchNews(tab.batch) }); return;
     }
     const read = await this.bridge.aside(readOne(tab.url, who)).catch(() => null);
     if (read && read.ok && read.working) { rec.stable = ''; return; }
@@ -144,7 +157,7 @@ class RunWatch {
 
   report(rec, tab, now) {
     rec.stable = '';
-    rec.reported = { now, users: tab.users, replies: tab.replies, batch: !!tab.batch, submissions: tab.submissions.length, verdict: verdictOf(tab.submissions) };
+    rec.reported = { now, users: tab.users, replies: tab.replies, batch: !!tab.batch, over: !!tab.batch && batchOver(tab.batch), submissions: tab.submissions.length, verdict: verdictOf(tab.submissions) };
     if (!rec.chat) return;
     this.done.delete(rec.chat); this.done.set(rec.chat, rec.reported);
     if (this.done.size > 500) this.done.delete(this.done.keys().next().value);

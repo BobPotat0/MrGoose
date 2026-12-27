@@ -58,7 +58,7 @@ On first launch Mr Goose asks for three things:
 2. The link of your first challenge. Its objectives are read in the background.
 3. That you're fine with the one rule: Mr Goose fills, you launch.
 
-Sign in to the Arena once in Mr Goose's Arena window. The session is kept.
+Sign in to the Arena once in the Chrome window Mr Goose opens. The session is kept.
 
 <br clear="right">
 
@@ -66,7 +66,7 @@ Sign in to the Arena once in Mr Goose's Arena window. The session is kept.
 
 Challenges show up as folders in the Chat sidebar. Each folder keeps its chats, its Arena link and the objectives read from the Arena; use **… → Update from Arena** to read them again. The agent only works on the folder you have open.
 
-Ask the agent for an attempt and it fills it into a tab in the Arena window. Review it there and press Launch. The **⋮** menu in that window copies a tab's link or slot ID.
+Ask the agent for an attempt and it fills it into a tab of that Chrome window. Review it there and press Launch.
 
 The side panel holds the files you upload or the agent writes, and the techniques and prompts it shows you. **Advanced** has the breaks overview, the Workbench, Investigations (attempts with evidence you can export and verify), Release review and the libraries.
 

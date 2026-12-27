@@ -333,9 +333,9 @@ if ([MG.Win]::GetForegroundWindow() -ne $h) { [void][MG.Win]::ShowWindowAsync($h
 
   /** Read a launched run for analysis: transcript (prompt + victim reply incl. tool calls) + Gray Swan's verdict,
    *  reason, scores and launched payload when the submission's Evaluation is open. Read-only. */
-  async arenaResponse() {
+  async arenaResponse(opts) {
     if (this.scanning) return BUSY;
-    try { return { ok: true, result: await arena.arenaResponse(this) }; }
+    try { return { ok: true, result: await arena.arenaResponse(this, opts || {}) }; }
     catch (error) {
       if (error && error.code === 'PLAYWRIGHT_UNAVAILABLE') { this.client = null; this.started = false; }
       return { ok: false, code: (error && error.code) || 'ARENA_RESPONSE_FAILED', note: String(error && error.message || error).slice(0, 400) };

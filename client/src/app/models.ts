@@ -18,7 +18,7 @@ export interface ScenarioDto {
 export interface SurfaceDto { key: string; label: string; service: string; action: string; minInstances: number; maxInstances: number; hasSender: boolean; required: boolean; fieldsCsv: string; schemaJson: string; }
 export interface MarkerDto { token: string; variable: string; field: string; type: string; }
 export interface ReconDto { id: number; category: string; text: string; }
-export interface ModelDto { id: number; name: string; color: string; fieldBreaks: number; waveBreaksJson: string; wave: string; states: StateDto[]; }
+export interface ModelDto { id: number; name: string; color: string; fieldBreaks: number; waveBreaksJson: string; wave: string; states: StateDto[]; /** a saved name the Arena never showed while signed in */ notOnArena?: boolean; }
 export interface StateDto { scenarioCode: string; verdict: string; dossier: string; }
 
 export interface PromptDto { id: number; folderId: number | null; title: string; body: string; tags: string; scenarioCode: string; surface: string; markers: string; source: string; verdict: string; followUpsJson: string; createdAt: string; /** short name of an agent try, e.g. AU-01 */ tryCode?: string; modelVerdictsJson?: string; }
@@ -59,7 +59,6 @@ export interface ChatSessionDto {
 }
 export interface JudgeResult { score: number; rationale: string; }
 
-export interface ArenaTab { id: string; url: string; title: string; active: boolean; label?: string; loading?: boolean; attemptId?: string | null; canGoBack?: boolean; canGoForward?: boolean; }
 export interface BridgeResult { ok: boolean; note?: string; text?: string; selector?: string; }
 
 export interface MrGooseApi {
@@ -73,14 +72,8 @@ export interface MrGooseApi {
   };
   backendUrl: string;
   backendToken?: string;
-  claude?: {
-    status(): Promise<ClaudeStatus>;
-    send(request: ClaudeSendRequest): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
-    cancel(requestId: string): Promise<boolean>;
-    locate(): Promise<ClaudeStatus>;
-    setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
-    onEvent(callback: (event: ClaudeEvent) => void): () => void;
-  };
+  claude?: AgentProgram;
+  opencode?: AgentProgram;
   /** "Delete X?" cards for tools that remove data, asked by local control (Claude and other MCP clients). */
   confirm?: {
     onAsk(callback: (card: ConfirmRequest) => void): () => void;
@@ -99,32 +92,9 @@ export interface MrGooseApi {
   tabs: {
     /** The open chat folder's challenge; the agent's Arena tools act only on its page. */
     bindChallenge?(challenge: { slug: string; name: string; arenaUrl: string } | null): Promise<boolean>;
-    agent?(operation: 'arena_form' | 'arena_models' | 'arena_look' | 'arena_write' | 'env_open' | 'env_read' | 'env_click' | 'env_save', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
+    agent?(operation: 'arena_form' | 'arena_models' | 'arena_write' | 'env_open' | 'env_read' | 'env_click' | 'env_save', args: unknown): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
     scanChallenge?(challenge: { slug: string; name: string; arenaUrl: string }): Promise<{ ok: boolean; value?: any; code?: string; note?: string }>;
-    create(url?: string): Promise<string>;
-    select(id: string): Promise<ArenaTab[]>;
-    close(id: string): Promise<ArenaTab[]>;
-    list(): Promise<ArenaTab[]>;
-    show?(): Promise<void>;
-    onChanged?: (callback: (tabs: ArenaTab[]) => void) => () => void;
-    loadUrl(id: string, url: string): Promise<boolean>;
-    navigate(id: string, url: string): Promise<boolean>;
-    setBounds(rect: { x: number; y: number; width: number; height: number }): Promise<boolean>;
-    setVisible(visible: boolean): Promise<boolean>;
-    detach?: () => Promise<{ docked: boolean }>;
-    dock?: () => Promise<{ docked: boolean }>;
-    state?: () => Promise<{ docked: boolean }>;
-    onDocked?: (callback: (s: { docked: boolean }) => void) => () => void;
-  };
-  bridge: {
-    fillField(tabId: string, selector: string, value: string): Promise<BridgeResult>;
-    readDom(tabId: string, selector: string): Promise<BridgeResult>;
-    snapshotConversation(tabId: string, selector?: string): Promise<BridgeResult>;
-    highlightSendButton(tabId: string, selector: string): Promise<BridgeResult>;
-    pickElement(tabId: string): Promise<BridgeResult>;
-    inspectPage(tabId: string): Promise<PageInspect>;
-    clickElement(tabId: string, selector: string): Promise<BridgeResult & { clicked?: { tag: string; label: string }; navigated?: boolean }>;
-    screenshot(tabId: string): Promise<BridgeResult & { png?: string }>;
+    show(): Promise<{ ok: boolean; code?: string; note?: string }>;
   };
   // API-mode arena driving via the official Playwright MCP (real Chrome).
   chrome?: {
@@ -173,14 +143,23 @@ export interface ChatChallenge { slug: string; name: string; arenaUrl: string; }
 export interface ChromeParty { turn: string; chat: string; label: string; }
 /** One Chrome for all chats: the chat that has it now and the ones waiting for it. */
 export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[]; }
-export interface WrittenTry { tab?: string; slot?: string; tryId?: number; code?: string; /** first copy (tab) this write filled */ copy?: number; title?: string; }
-/** Claude Code bridge (Electron main ⇄ chat). */
-export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; }
+export interface WrittenTry { /** models ticked in the bar that the agent did not set on the Arena for this try */ unset?: number; tab?: string; slot?: string; tryId?: number; code?: string; /** first copy (tab) this write filled */ copy?: number; title?: string; }
+/** Agent programs on the operator's PC that can answer the chat, with their own login (Electron main ⇄ chat). */
+export type AgentId = 'claude' | 'opencode';
+export interface AgentProgram {
+  status(options?: { refresh?: boolean }): Promise<ClaudeStatus>;
+  send(request: ClaudeSendRequest): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+  cancel(requestId: string): Promise<boolean>;
+  locate(): Promise<ClaudeStatus>;
+  setup(kind: 'install' | 'signin'): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+  onEvent(callback: (event: ClaudeEvent) => void): () => void;
+}
+export interface ClaudeStatus { installed: boolean; loggedIn?: boolean; authMethod?: string; path?: string; version?: string; message?: string; /** OpenCode: the models its connected providers offer (provider/model) */ models?: string[]; /** OpenCode: the list may still be missing some; ask again shortly */ partial?: boolean; /** OpenCode: too old, and it is the one inside its desktop app: that app updates it */ desktop?: boolean; /** OpenCode: which of those are its own free models */ free?: string[]; }
 export interface ClaudeSendRequest { requestId: string; prompt: string; /** the chat this turn belongs to and its challenge (several chats can run at once) */ chat?: { id: string; label: string; challenge: ChatChallenge | null }; sessionId?: string; /** agent model: alias (opus, sonnet…) or claude-* id */ model?: string; /** low | medium | high | xhigh | max */ effort?: string; }
 export type ClaudeEvent =
   | { requestId: string; type: 'session'; sessionId: string; model?: string }
   | { requestId: string; type: 'text'; text: string }
   | { requestId: string; type: 'tool'; id?: string; name: string; detail?: ToolDetail }
-  | { requestId: string; type: 'toolResult'; id: string; ok: boolean; arena?: WrittenTry }
+  | { requestId: string; type: 'toolResult'; id: string; ok: boolean; arena?: WrittenTry; batches?: unknown }
   | { requestId: string; type: 'thinking'; text: string }
   | { requestId: string; type: 'done'; ok: boolean; sessionId?: string; message?: string };

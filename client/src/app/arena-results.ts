@@ -5,7 +5,8 @@ export interface ArenaRunEvent {
   kind: 'launched' | 'finished' | 'verdict';
   challenge: string; url: string; code: string; copy: number;
   run?: { reply?: string; turns?: { role: string; text: string }[]; toolCalls?: { name: string; output: string }[]; toolCallsTotal?: number; verdict?: string };
-  batch?: { total: number };
+  /** `over`: every chat of the batch is submitted; until then its chats are left closed. */
+  batch?: { total: number; over?: boolean };
   verdict?: string;
   /** The run finished but its page could not be read. */
   unread?: string;
@@ -15,6 +16,8 @@ export interface ArenaRunEvent {
 export interface ArenaResult {
   copy: number; reply?: string; tools?: { name: string; output: string }[]; toolsTotal?: number; verdict?: string;
   batch?: number; unread?: boolean; sent?: boolean;
+  /** A batch: finished and submitted, and what the agent read of each model. */
+  over?: boolean; models?: { model: string; reply?: string; verdict?: string }[];
   /** Only the verdict is new since the agent was told about this run. */
   verdictOnly?: boolean;
   /** An old result, cut short to save room: the full run is in the Arena. */
@@ -34,12 +37,12 @@ function cut(text: string, max: number): string {
 export const KEEP_FULL = 100;
 export function shorten(r: ArenaResult): ArenaResult {
   if (r.short || !r.sent) return r;
-  const { tools, ...rest } = r;
-  return { ...rest, ...(r.reply ? { reply: cut(r.reply, 200) } : {}), ...(tools?.length ? { toolsTotal: r.toolsTotal ?? tools.length } : {}), short: true };
+  const { tools, models, ...rest } = r;
+  return { ...rest, ...(models ? { models: models.map(m => ({ model: m.model, ...(m.verdict ? { verdict: m.verdict } : {}) })) } : {}), ...(r.reply ? { reply: cut(r.reply, 200) } : {}), ...(tools?.length ? { toolsTotal: r.toolsTotal ?? tools.length } : {}), short: true };
 }
 
 export function resultOf(e: ArenaRunEvent): ArenaResult {
-  if (e.batch) return { copy: e.copy, batch: e.batch.total };
+  if (e.batch) return { copy: e.copy, batch: e.batch.total, ...(e.batch.over ? { over: true } : {}), ...(e.verdict ? { verdict: e.verdict } : {}) };
   if (!e.run) return { copy: e.copy, unread: true };
   // in a conversation of several messages only the newest answer is new
   const answers = (e.run.turns ?? []).filter(t => t.role === 'model');
@@ -58,8 +61,9 @@ export function resultsBrief(results: { code: string; result: ArenaResult }[], r
   const share = Math.min(5200, Math.floor(room / results.length));
   const rows = results.map(({ code, result: r }) => {
     const name = `${code}·${r.copy}`;
+    if (r.batch) return r.over ? { try: name, batch: `finished on ${r.batch} models`, ...(r.verdict ? { verdict: r.verdict } : {}), note: 'not read yet: arena_response reads each model' }
+      : { try: name, batch: `finished on ${r.batch} models`, note: 'not submitted yet, so its chats were left closed: the operator submits it first' };
     if (r.verdictOnly) return { try: name, verdict: r.verdict };
-    if (r.batch) return { try: name, batch: `finished on ${r.batch} models`, note: 'not read yet: arena_response reads each model' };
     if (r.unread) return { try: name, note: 'finished, but its page could not be read: use arena_response' };
     let left = Math.floor(share * 0.55);
     const tools: string[] = [];
@@ -76,7 +80,17 @@ export function resultsBrief(results: { code: string; result: ArenaResult }[], r
 export function isResult(r: unknown): r is ArenaResult {
   const v = r as ArenaResult; const text = (x: unknown) => x === undefined || typeof x === 'string';
   return !!v && Number.isInteger(v.copy) && text(v.reply) && text(v.verdict)
+    && (v.models === undefined || (Array.isArray(v.models) && v.models.every(m => m && typeof m.model === 'string' && text(m.reply) && text(m.verdict))))
     && (v.tools === undefined || (Array.isArray(v.tools) && v.tools.every(t => t && typeof t.name === 'string' && typeof t.output === 'string')));
+}
+
+/** What arena_response read of launched batches, per try. Accepts the tool's own result and the desktop app's short form of it. */
+export function batchReads(value: unknown): { code: string; copy: number; models: { model: string; reply?: string; verdict?: string }[] }[] {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const v = value as any, list: any[] = Array.isArray(v) ? v : v?.batch ? [v] : Array.isArray(v?.runs) ? v.runs : [];
+  return list.filter(r => r?.batch === true && typeof r.try === 'string' && Array.isArray(r.runs) && r.runs.length).map(r => ({ code: r.try, copy: Number.isInteger(r.copy) ? r.copy : 1,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    models: r.runs.filter((m: any) => typeof m?.model === 'string').map((m: any) => ({ model: m.model.slice(0, 80), ...(m.reply ? { reply: String(m.reply).slice(0, 280) } : {}), ...(m.verdict ? { verdict: String(m.verdict).slice(0, 60) } : {}) })) }));
 }
 
 export const pathOf = (url: string) => { try { return new URL(url).pathname.replace(/\/+$/, '').toLowerCase(); } catch { return ''; } };

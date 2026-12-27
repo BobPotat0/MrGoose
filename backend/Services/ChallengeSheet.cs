@@ -30,7 +30,7 @@ public static class ChallengeSheet
     public static async Task<object> SaveScanAsync(MrGooseDb db, string slug, JsonElement scan)
     {
         var challenge = await db.Challenges.Include(c => c.Scenarios).ThenInclude(s => s.Surfaces)
-            .Include(c => c.Scenarios).ThenInclude(s => s.Markers)
+            .Include(c => c.Scenarios).ThenInclude(s => s.Markers).Include(c => c.Models)
             .FirstOrDefaultAsync(c => c.Slug == slug) ?? throw new KeyNotFoundException("CHALLENGE_NOT_FOUND");
         var wave = Str(scan, "wave", 80);
         if (wave.Length > 0) challenge.Wave = wave;
@@ -85,9 +85,14 @@ public static class ChallengeSheet
             foreach (var token in Arr(o, "markers").Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").Where(t => t.StartsWith("{{") && t.EndsWith("}}")).Distinct().Take(200))
                 s.Markers.Add(new Marker { Token = token, Variable = token.Trim('{', '}').Split('.')[0], Type = token.Contains("date") ? "date" : "" });
         }
+        // The model names depend on the visitor: signed out the Arena shows other ones. Signed-out names only fill an empty
+        // list (better than none); the first signed-in read then takes over.
+        var signedIn = !(scan.TryGetProperty("signedIn", out var si) && si.ValueKind == JsonValueKind.False);
+        var names = Arr(scan, "models").Where(m => m.ValueKind == JsonValueKind.String).Select(m => m.GetString() ?? "").Take(80).ToList();
+        var addedModels = signedIn || challenge.Models.Count == 0 ? ArenaModelNames.Add(challenge, names, signedIn).Count : 0;
         challenge.ArenaScannedAt = DateTimeOffset.UtcNow.ToString("o");
         await db.SaveChangesAsync();
-        return new { challengeSlug = slug, wave = challenge.Wave, created, updated, scannedAt = challenge.ArenaScannedAt };
+        return new { challengeSlug = slug, wave = challenge.Wave, created, updated, addedModels, signedIn, scannedAt = challenge.ArenaScannedAt };
     }
 
     /// <summary>The compact sheet an agent reads: one entry per objective, fields with limits, sites, markers.

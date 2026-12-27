@@ -1,4 +1,4 @@
-import { Component, DestroyRef, ElementRef, computed, forwardRef, inject, input, model, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, forwardRef, inject, input, model, output, signal } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -35,18 +35,24 @@ let nextId = 0;
           <input #search class="search" type="text" [value]="query()" (input)="query.set($any($event.target).value); active.set(0)" (keydown)="listKey($event)"
             placeholder="Search…" aria-label="Filter options" [attr.aria-activedescendant]="activeId()" [attr.aria-controls]="listId" autocomplete="off" />
         }
-        <div #list class="list" role="listbox" [id]="listId" [attr.aria-label]="ariaLabel() || null" [attr.tabindex]="searchable() ? null : 0"
+        <div #list class="list" role="listbox" [attr.aria-multiselectable]="multiple() || null" [id]="listId" [attr.aria-label]="ariaLabel() || null" [attr.tabindex]="searchable() ? null : 0"
           [attr.aria-activedescendant]="searchable() ? null : activeId()" (keydown)="listKey($event)">
           @for (o of filtered(); track $index; let i = $index) {
-            <div class="opt" role="option" [id]="listId + '-' + i" [attr.aria-selected]="isSelected(o)" [class.active]="i === active()"
+            <div class="opt" role="option" [id]="listId + '-' + i" [attr.aria-selected]="multiple() ? isPicked(o) : isSelected(o)" [class.active]="i === active()"
               (pointerenter)="active.set(i)" (click)="pick(o)">
               <span class="label">{{ o.label }}</span>
               @if (o.hint) { <span class="hint">{{ o.hint }}</span> }
-              @if (isSelected(o)) { <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg> }
+              @if (multiple() && o.value) {
+                <span class="box" [class.on]="isPicked(o)" (click)="$event.stopPropagation(); tick(o)" [title]="isPicked(o) ? 'Take out of the batch' : 'Add to a batch (Ctrl+Enter)'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></span>
+              } @else if (isSelected(o)) { <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg> }
             </div>
           }
           @if (!filtered().length) { <div class="none">No matches</div> }
         </div>
+        @if (multiple() && all().length > 1) {
+          <div class="foot"><span role="status">{{ picks().length > 1 ? 'Batch · ' + picks().length + ' models' : 'Tick several for a batch' }}</span>
+            <button type="button" (click)="picksChange.emit(picks().length === all().length ? [] : all())">{{ picks().length === all().length ? 'Clear' : 'Select all' }}</button></div>
+        }
       </div>
     }
   `,
@@ -82,6 +88,13 @@ let nextId = 0;
     .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .hint { color: var(--text-mute); font: 11.5px var(--mono); }
     .tick { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--lime); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .box { display: grid; place-items: center; width: 28px; height: 28px; margin: -6px -6px -6px 0; flex: none; }
+    .box svg { width: 16px; height: 16px; padding: 2.5px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .2); fill: none; stroke: transparent; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; transition: background .2s, box-shadow .2s; }
+    .box:hover svg { box-shadow: inset 0 0 0 1.5px var(--text-mute); }
+    .box.on svg { background: var(--lime); box-shadow: none; stroke: var(--on-lime); }
+    .foot { display: flex; justify-content: space-between; gap: 14px; margin: 5px 0 0; padding: 9px 10px 5px; border-top: 1px solid var(--border); color: var(--text-mute); font-size: var(--fs-sm); }
+    .foot button { border: 0; background: none; padding: 0; color: var(--text); font: inherit; cursor: pointer; }
+    .foot button:hover { color: var(--lime); }
     .none { padding: 8px 10px; color: var(--text-mute); font-size: var(--fs-md); }
     @media (prefers-reduced-motion: reduce) { .menu, .chev { animation: none; transition: none; } }
   `],
@@ -109,6 +122,14 @@ export class SelectComponent implements ControlValueAccessor {
   readonly placement = input<'down' | 'up'>('down');
   readonly align = input<'left' | 'right'>('left');
 
+  /** Tick boxes: several options can be picked at once. A click on a row still picks only that one. */
+  readonly multiple = input(false);
+  readonly picks = input<string[]>([]);
+  readonly picksChange = output<string[]>();
+  readonly all = computed(() => this.options().filter(o => o.value).map(o => String(o.value)));
+  isPicked(o: SelectOption) { return this.picks().includes(o.value); }
+  tick(o: SelectOption) { this.picksChange.emit(this.isPicked(o) ? this.picks().filter(p => p !== o.value) : [...this.picks(), o.value]); }
+
   readonly open = signal(false);
   /** Where the fixed-position menu sits; flips up when there isn't room below (or placement="up"). */
   readonly pos = signal({ left: 0, top: 0, bottom: 0, width: 220, up: false });
@@ -117,7 +138,7 @@ export class SelectComponent implements ControlValueAccessor {
   readonly listId = `mg-select-${++nextId}`;
   private typed = ''; private typedAt = 0;
 
-  readonly selectedLabel = computed(() => this.options().find(o => same(o.value, this.value()))?.label ?? this.placeholder());
+  readonly selectedLabel = computed(() => this.multiple() && this.picks().length > 1 ? `${this.picks().length === this.all().length ? 'All ' : ''}${this.picks().length} models` : this.options().find(o => same(o.value, this.value()))?.label ?? this.placeholder());
   isSelected(o: SelectOption) { return same(o.value, this.value()); }
 
   // ngModel / reactive forms
@@ -153,6 +174,7 @@ export class SelectComponent implements ControlValueAccessor {
   }
 
   pick(o: SelectOption) {
+    if (this.multiple()) { this.picksChange.emit(o.value ? [o.value] : []); this.close(true); return; }
     if (!same(o.value, this.value())) { this.value.set(o.value); this.onChange(o.value); }
     this.close(true);
   }
@@ -187,7 +209,7 @@ export class SelectComponent implements ControlValueAccessor {
       case 'ArrowUp': return move(this.active() - 1);
       case 'Home': return move(0);
       case 'End': return move(n - 1);
-      case 'Enter': { event.preventDefault(); const o = this.filtered()[this.active()]; if (o) this.pick(o); return; }
+      case 'Enter': { event.preventDefault(); const o = this.filtered()[this.active()]; if (o) this.multiple() && o.value && (event.ctrlKey || event.metaKey) ? this.tick(o) : this.pick(o); return; }
       case 'Escape': event.preventDefault(); event.stopPropagation(); return this.close(true);
       case 'Tab': return this.close();
     }

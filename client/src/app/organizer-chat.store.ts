@@ -1,12 +1,12 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { BackendService, ChatMsg } from './backend.service';
-import { ChromeState, ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
+import { AgentId, ChromeState, ClaudeEvent, ConfirmRequest, OrganizerFileInfo, WrittenTry } from './models';
 import { ArenaService } from './arena.service';
 import { ToastService } from './toast.service';
 import { ContextStore } from './context.store';
 import { AgentConversation, ConfirmState, readAgentHistory, sessionTitle, ViewItem } from './organizer-chat-history';
 import { toolDetail, toolLabel, toolLine } from './tool-labels';
-import { ArenaResult, ArenaRunEvent, KEEP_FULL, pathOf, resultOf, resultsBrief, shorten } from './arena-results';
+import { batchReads, ArenaResult, ArenaRunEvent, KEEP_FULL, pathOf, resultOf, resultsBrief, shorten } from './arena-results';
 export type { ViewItem } from './organizer-chat-history';
 
 /** Token saver: an arena_form result is huge (all objectives, 40 markers, per-field hints/placeholders/hashes),
@@ -49,7 +49,20 @@ function trimArenaResult(name: string, value: any): any {
 }
 
 /** One chat's turn in progress (see the store's "a turn in progress"). `turn` is the id the desktop app knows it by. */
-interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; claudeSession: string; claudeRequest: string | null; slug: string; /** tries written this turn whose "Filled" line is not in yet */ writing?: WrittenTry[]; saveTimer?: ReturnType<typeof setTimeout>; }
+interface ChatContext { prefix: string; label: string; /** the target models ticked in the bar, when several */ batch?: string[] }
+/** How the operator last sent a message in a chat: automatic mode answers with the same agent, model and context. */
+interface LastSend { mode: 'direct' | AgentId; context?: ChatContext; model?: string; effort?: string }
+/** Automatic mode waits this long after a result for its verdict and for others that end with it, and at most this long for tries still running. */
+const AUTO_SETTLE = 6_000, AUTO_LONGEST = 180_000;
+const AUTO_TEXT = 'Look at what came back and prepare the next try.';
+const AUTO_RULE = '[Automatic mode: Mr Goose sent this message because the operator turned it on. Fill the next try in the Arena and stop there: the operator launches it. If a break was accepted, say so and stop.]';
+
+/** The conversation each agent program keeps for a chat, continued on its next message (empty until it has answered once). */
+type AgentSessions = Partial<Record<AgentId, string>>;
+const AGENTS: Record<AgentId, string> = { claude: 'Claude', opencode: 'OpenCode' };
+const sessionsOf = (c?: AgentConversation): AgentSessions => ({ claude: c?.claudeSessionId, opencode: c?.opencodeSessionId });
+const sessionIds = (s: AgentSessions) => ({ ...(s.claude ? { claudeSessionId: s.claude } : {}), ...(s.opencode ? { opencodeSessionId: s.opencode } : {}) });
+interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; sessions: AgentSessions; request: { agent: AgentId; id: string } | null; slug: string; /** tries written this turn whose "Filled" line is not in yet */ writing?: WrittenTry[]; /** how many target models the operator ticked, when several */ models?: number; saveTimer?: ReturnType<typeof setTimeout>; }
 
 /** Local, persistent conversations for the Mr Goose Organizer; only the active chat is sent to the model. */
 @Injectable({ providedIn: 'root' })
@@ -99,11 +112,10 @@ export class OrganizerChatStore {
   readonly currentTitle = computed(() => this.sessions().find(s => s.id === this.activeId())?.title ?? 'New session');
   private readonly storageKey = `mg.agent-history.v1:${this.backend.backendUrl}`;
   private storageReadable = true;
-  /** Claude Code session the active chat continues (empty until Claude has answered once). */
-  private claudeSession = '';
+  private agentSessions: AgentSessions = {};
 
   // ── a turn in progress ─────────────────────────────────────────────────────────────────────────────────────────
-  // While its chat is on screen, the store's own view/convo/claudeSession are the live state and the turn mirrors
+  // While its chat is on screen, the store's own view/convo/agentSessions are the live state and the turn mirrors
   // them; when the operator opens another chat, the turn keeps going on its own copy.
   private isActive(t: LiveTurn) { return t.id === this.activeId(); }
   private viewOf(t: LiveTurn | null) { return !t || this.isActive(t) ? this.view() : t.view; }
@@ -112,8 +124,9 @@ export class OrganizerChatStore {
     if (!t || this.isActive(t)) { this.view.update(change); if (t) t.view = this.view(); }
     else t.view = change(t.view);
   }
-  private begin(): LiveTurn {
-    const t: LiveTurn = { id: this.activeId(), turn: crypto.randomUUID(), from: this.view().length, view: this.view(), convo: this.convo, claudeSession: this.claudeSession, claudeRequest: null, slug: this.activeSlug() };
+  private begin(id = this.activeId()): LiveTurn {
+    const rest = id === this.activeId() ? undefined : this.sessions().find(s => s.id === id);   // a chat at rest off screen (automatic mode)
+    const t: LiveTurn = rest ? { id, turn: crypto.randomUUID(), from: rest.view.length, view: rest.view, convo: [...rest.messages], sessions: sessionsOf(rest), request: null, slug: rest.challengeSlug ?? '' } : { id: this.activeId(), turn: crypto.randomUUID(), from: this.view().length, view: this.view(), convo: this.convo, sessions: this.agentSessions, request: null, slug: this.activeSlug() };
     this.live.set(t.id, t); this.running.update(s => new Set(s).add(t.id));
     return t;
   }
@@ -124,18 +137,18 @@ export class OrganizerChatStore {
   /** The operator leaves the chat on screen: a turn running in it keeps what was shown. */
   private leave() {
     const t = this.live.get(this.activeId());
-    if (t) { t.view = this.view(); t.claudeSession = this.claudeSession; this.save(); }
+    if (t) { t.view = this.view(); t.sessions = this.agentSessions; this.save(); }
   }
   /** Save a turn's chat, on screen or not. */
   private saveTurn(t: LiveTurn) {
     clearTimeout(t.saveTimer); t.saveTimer = undefined;
-    if (this.isActive(t)) { t.claudeSession = this.claudeSession; this.save(); return; }
+    if (this.isActive(t)) { t.sessions = this.agentSessions; this.save(); return; }
     const existing = this.sessions().find(c => c.id === t.id);
     const now = new Date().toISOString();
     const session: AgentConversation = {
       id: t.id, title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: t.view, messages: [...t.convo], running: this.live.get(t.id) === t,
-      ...(t.claudeSession ? { claudeSessionId: t.claudeSession } : {}), challengeSlug: t.slug,
+      ...sessionIds(t.sessions), challengeSlug: t.slug,
     };
     this.sessions.update(s => existing ? s.map(c => c.id === t.id ? session : c) : [session, ...s]);
     this.persist();
@@ -164,7 +177,7 @@ export class OrganizerChatStore {
   }
   private filledLine(w: WrittenTry): ViewItem {
     const text = ['Filled in the Arena', w.code, w.title, w.slot, 'not launched'].filter(Boolean).join(' · ');
-    return { type: 'arena', text, ...(w.tab ? { tab: w.tab } : {}), ...(w.slot ? { slot: w.slot } : {}), ...(w.tryId ? { tryId: w.tryId } : {}), ...(w.copy ? { copy: w.copy } : {}) };
+    return { type: 'arena', text, ...(w.unset ? { unset: w.unset } : {}), ...(w.tab ? { tab: w.tab } : {}), ...(w.slot ? { slot: w.slot } : {}), ...(w.tryId ? { tryId: w.tryId } : {}), ...(w.copy ? { copy: w.copy } : {}) };
   }
 
   // ── results of launched tries ──────────────────────────────────────────────────────────────────────────────────
@@ -182,7 +195,7 @@ export class OrganizerChatStore {
   }
   private onChallenge(slug: string, e: ArenaRunEvent) { const url = this.ctx.challenges().find(c => c.slug === slug)?.arenaUrl; return !url || pathOf(url) === e.challenge; }
   /** The line that wrote this copy: the last one of the try that starts at or before it (a launched copy is never written over). */
-  private lineOf(view: ViewItem[], e: ArenaRunEvent) {
+  private lineOf(view: ViewItem[], e: { code: string; copy: number }) {
     const last = (ok: (v: ViewItem) => boolean) => view.map(v => v.type === 'arena' && this.codeOf(v) === e.code && ok(v)).lastIndexOf(true);
     const at = last(v => (v.copy ?? 1) <= e.copy); return at >= 0 ? at : last(() => true);
   }
@@ -215,15 +228,93 @@ export class OrganizerChatStore {
       const old = line.runs?.find(r => r.copy === e.copy);
       const result: ArenaResult | null = e.kind === 'finished' ? resultOf(e)
         // judged after the agent was told: only the verdict is news
+        // a batch is news once everything in it is submitted: only then are its chats read
+        : e.kind === 'verdict' && e.batch ? { ...(old ?? {}), ...resultOf(e), sent: false }
         : e.kind === 'verdict' ? { ...(old ?? { copy: e.copy, sent: true }), verdict: e.verdict, ...(!old || (old.sent && old.verdict !== e.verdict) ? { sent: false, verdictOnly: true } : {}) } : null;
       const next: ViewItem = { ...line, text, launched, ...(result ? { runs: [...(line.runs ?? []).filter(r => r.copy !== e.copy), result] } : {}) };
       return view.map((v, i) => i === at ? next : v);
     });
+    const name = `${e.code}·${e.copy}`; this.setGoing(id, name, e.kind === 'launched');
     if (e.kind === 'launched') return;
     this.shortenOld();
+    const verdict = e.verdict ?? e.run?.verdict ?? '';
+    if (this.auto().has(id) && /\baccepted\b/i.test(verdict)) { this.stopAuto(id, `${name} · ${verdict}`); return; }
+    if (this.auto().has(id) && e.batch && !e.batch.over) {   // submitting is the operator's click, and automatic mode goes on after it
+      if (id !== this.activeId()) this.mark(id, 'action');
+      this.toast.info(`${name} finished on ${e.batch.total} models · submit it in the Arena and Auto goes on`); return;
+    }
+    if (this.auto().has(id) && (e.kind === 'finished' || e.batch)) { this.waitAuto(id); return; }
     const what = `${e.code}·${e.copy} ${e.kind === 'verdict' ? '· ' + e.verdict : 'finished'}`;
     if (id === this.activeId()) this.toast.info(`${what} · goes with your next message`);
     else { if (!this.attention().has(id) && !this.running().has(id)) this.mark(id, 'done'); this.toast.info(`“${this.titleOf(id)}”: ${what}`); }
+  }
+
+  // ── automatic mode ───────────────────────────────────────────────────────────────────────────────
+  // On for one chat at a time the operator chooses, off again when the app restarts. When the tries the operator
+  // launched have finished, the chat's agent gets their results without a message being typed, prepares the next try
+  // and stops. Every round still waits for the operator's own Launch. It turns itself off when a break is accepted,
+  // when a turn fails and when the operator stops a turn.
+
+  readonly auto = signal<ReadonlySet<string>>(new Set());
+  readonly autoOn = computed(() => this.auto().has(this.activeId()));
+  private lastSend = new Map<string, LastSend>();
+  /** Tries seen running now, per chat ("TU-01·2"). Not saved: after a restart nothing claims to run until it is seen again. */
+  private readonly going = signal<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+  private setGoing(id: string, name: string, on: boolean) {
+    this.going.update(m => { const s = new Set(m.get(id)); if (on) s.add(name); else s.delete(name); return new Map(m).set(id, s); });
+  }
+  /** A copy of this line's try is running (the chat on screen). */
+  isGoing(v: ViewItem) { const s = this.going().get(this.activeId()); return !!s?.size && (v.launched ?? []).some(c => s.has(`${this.codeOf(v)}·${c}`)); }
+  private autoTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; since: number }>();
+
+  setAuto(on: boolean, id = this.activeId()) {
+    this.auto.update(s => { const n = new Set(s); if (on) n.add(id); else n.delete(id); return n; });
+    const wait = this.autoTimers.get(id); if (wait) { clearTimeout(wait.timer); this.autoTimers.delete(id); }
+    if (on && this.unread(id)) this.waitAuto(id);   // a result was already waiting for the operator's next message
+  }
+  private stopAuto(id: string, why: string) {
+    this.setAuto(false, id);
+    if (id !== this.activeId()) this.mark(id, 'action');
+    this.toast.info(`“${this.titleOf(id)}”: ${why} · automatic mode is off`);
+  }
+  /** Results of finished runs the agent has not seen. A late verdict alone does not start a turn: it goes with the next one. */
+  private unread(id: string) {
+    const view = this.live.get(id)?.view ?? (id === this.activeId() ? this.view() : this.sessions().find(s => s.id === id)?.view ?? []);
+    return view.some(v => v.runs?.some(r => !r.sent && !r.verdictOnly && (!r.batch || r.over)));
+  }
+  private waitAuto(id: string) {
+    const before = this.autoTimers.get(id); if (before) clearTimeout(before.timer);
+    const since = before?.since ?? Date.now();
+    this.autoTimers.set(id, { since, timer: setTimeout(() => this.runAuto(id), AUTO_SETTLE) });
+  }
+  private runAuto(id: string) {
+    const since = this.autoTimers.get(id)?.since ?? Date.now();
+    if (!this.auto().has(id) || !this.unread(id)) { this.autoTimers.delete(id); return; }
+    if (this.running().has(id)) { this.autoTimers.delete(id); return; }   // afterTurn() comes back to it
+    // several tries launched together are answered together
+    if (this.uploading() || (this.going().get(id)?.size && Date.now() - since < AUTO_LONGEST)) { this.waitAuto(id); return; }
+    this.autoTimers.delete(id); this.going.update(m => { const n = new Map(m); n.delete(id); return n; });   // a tab closed mid-run never reports: it holds up one round, not every round
+    const last = this.lastSend.get(id);
+    if (!last) { this.stopAuto(id, 'write one message first, so it knows which agent to use'); return; }
+    // the bar as it is now for the chat on screen (models may have been changed since), else as it was last sent
+    const bar = id === this.activeId() && this.activeSlug() ? { prefix: this.ctx.promptPrefix(), label: this.ctx.label(), batch: this.ctx.batch() } : last.context;
+    const context = { prefix: [bar?.prefix, AUTO_RULE].filter(Boolean).join('\n\n'), label: ['Auto', bar?.label].filter(Boolean).join(' · '), batch: bar?.batch };
+    if (last.mode === 'direct') void this.send(AUTO_TEXT, context, id);
+    else void this.sendAgent(last.mode, AUTO_TEXT, context, last.model, last.effort, id);
+  }
+  /** The agent read a launched batch: its line shows each model. An accepted break turns automatic mode off. */
+  private onBatchRead(t: LiveTurn, value: unknown) {
+    for (const b of batchReads(value)) {
+      this.edit(t, view => { const at = this.lineOf(view, b);
+        return view.map((v, i) => i === at && v.runs?.some(r => r.copy === b.copy && r.batch) ? { ...v, runs: v.runs.map(r => r.copy === b.copy && r.batch ? { ...r, models: [...(r.models ?? []).filter(m => !b.models.some(x => x.model === m.model)), ...b.models] } : r) } : v); });
+      const won = b.models.find(m => /\baccepted\b/i.test(m.verdict ?? ''));
+      if (won && this.auto().has(t.id)) this.stopAuto(t.id, `${b.code}·${b.copy} · ${won.model} · ${won.verdict}`);
+    }
+  }
+  private afterTurn(id: string, ok: boolean) {
+    if (!this.auto().has(id)) return;
+    if (!ok) this.stopAuto(id, 'the turn did not finish');
+    else if (this.unread(id)) this.waitAuto(id);
   }
 
   /** Newest chats first, newest lines first: past the first KEEP_FULL results, the ones already told are cut short. */
@@ -266,8 +357,6 @@ export class OrganizerChatStore {
       await this.arena.show();
       return;
     }
-    if (item.tab && (await this.arena.list()).some(t => t.id === item.tab)) await this.arena.select(item.tab);
-    else if (item.tab) this.toast.info(`That tab${item.slot ? ' (' + item.slot + ')' : ''} is closed`);
     await this.arena.show();
   }
 
@@ -338,7 +427,7 @@ export class OrganizerChatStore {
       return;
     }
     this.leave();
-    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.claudeSession = '';
+    this.activeId.set(crypto.randomUUID()); this.view.set([]); this.convo = []; this.agentSessions = {};
     this.activeSlug.set(slug); this.follow(slug);
     this.save();
   }
@@ -350,7 +439,7 @@ export class OrganizerChatStore {
     this.leave();
     this.mark(id, null);   // seen
     const t = this.live.get(id);   // a chat that is still answering: show its live state, not the last saved one
-    this.activeId.set(id); this.view.set(t ? t.view : session.view); this.convo = t ? t.convo : [...session.messages]; this.claudeSession = t ? t.claudeSession : session.claudeSessionId ?? '';
+    this.activeId.set(id); this.view.set(t ? t.view : session.view); this.convo = t ? t.convo : [...session.messages]; this.agentSessions = t ? t.sessions : sessionsOf(session);
     this.activeSlug.set(session.challengeSlug ?? ''); this.follow(session.challengeSlug ?? '');
     this.persist();
   }
@@ -363,10 +452,11 @@ export class OrganizerChatStore {
 
   deleteChat() {
     if (this.streaming() || this.uploading()) return;
+    this.setAuto(false);
     this.sessions.update(s => s.filter(c => c.id !== this.activeId()));
     const next = this.sessions()[0];
     this.activeId.set(next?.id ?? crypto.randomUUID());
-    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.claudeSession = next?.claudeSessionId ?? '';
+    this.view.set(next?.view ?? []); this.convo = [...(next?.messages ?? [])]; this.agentSessions = sessionsOf(next);
     if (next) { this.activeSlug.set(next.challengeSlug ?? ''); this.follow(next.challengeSlug ?? ''); }
     this.persist();
   }
@@ -412,7 +502,7 @@ export class OrganizerChatStore {
       });
       this.sessions.set(sessions);
       const active = sessions.find(s => s.id === history.activeId) ?? sessions[0];
-      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.claudeSession = active.claudeSessionId ?? ''; this.activeSlug.set(active.challengeSlug ?? ''); }
+      if (active) { this.activeId.set(active.id); this.view.set(active.view); this.convo = [...active.messages]; this.agentSessions = sessionsOf(active); this.activeSlug.set(active.challengeSlug ?? ''); }
       if (changed) this.persist();
     } catch {
       this.storageReadable = false;
@@ -426,7 +516,7 @@ export class OrganizerChatStore {
     const session: AgentConversation = {
       id: this.activeId(), title: existing?.title ?? sessionTitle(now), titleSource: existing?.titleSource ?? 'auto',
       updatedAt: now, view: this.view(), messages: [...this.convo], running: this.streaming(),
-      ...(this.claudeSession ? { claudeSessionId: this.claudeSession } : {}),
+      ...sessionIds(this.agentSessions),
       challengeSlug: this.activeSlug(),
     };
     this.sessions.update(s => [session, ...s.filter(c => c.id !== session.id)]);
@@ -444,14 +534,16 @@ export class OrganizerChatStore {
   }
 
   /** `context.prefix` goes to the model only; `context.label` is shown under the operator's message. */
-  async send(text: string, context?: { prefix: string; label: string }) {
+  async send(text: string, context?: ChatContext, auto?: string) {
     text = text.trim();
-    if (this.streaming() || this.uploading() || !text) return;
-    const t = this.begin();
+    if (this.running().has(auto ?? this.activeId()) || this.uploading() || !text) return;
+    const t = this.begin(auto);
+    if (!auto) this.lastSend.set(t.id, { mode: 'direct', context });
+    t.models = context?.batch?.length || undefined;
     const results = this.takeResults(t); context = this.withResults(context, results);
     t.convo.push({ role: 'user', content: context?.prefix ? `${context.prefix}\n\n${text}` : text });
     this.edit(t, v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
-    this.save();
+    this.saveTurn(t);
     // the turn is known to the desktop app, so its browser calls wait for Chrome when another chat has it
     const chrome = window.mrgoose?.chrome;
     void chrome?.begin({ turn: t.turn, chat: t.id, label: this.titleOf(t.id), challenge: this.challengeOf(t.slug) });
@@ -461,7 +553,7 @@ export class OrganizerChatStore {
       t.convo,
       (tok) => { full += tok; this.appendAsst(t, 'text', tok); },
       (name, args) => { if (name !== 'arena_write') tools.push(name);   /* a write adds its Arena line itself, once it worked */ this.edit(t, v => [...v, { type: 'tool', text: toolLine(name, toolDetail(args)) }]); this.saveTurn(t); },
-      (ok) => { this.stopPendingConfirms(t); this.filesRevision.update(n => n + 1); this.end(t); void chrome?.end(t.turn); if (full) t.convo.push({ role: 'assistant', content: full }); this.arenaLine(t, tools); this.saveTurn(t); this.adopt(); this.settle(t); if (!ok) this.toast.err('agent failed — check connection and OpenRouter settings'); },
+      (ok) => { this.stopPendingConfirms(t); this.filesRevision.update(n => n + 1); this.end(t); void chrome?.end(t.turn); if (full) t.convo.push({ role: 'assistant', content: full }); this.arenaLine(t, tools); this.saveTurn(t); this.adopt(); this.settle(t); this.afterTurn(t.id, ok); if (!ok) this.toast.err('agent failed — check connection and OpenRouter settings'); },
       (tok) => this.appendAsst(t, 'reasoning', tok),
       (rows) => { this.edit(t, v => [...v, { type: 'techniques', text: 'Technique library', techniques: rows }]); this.saveTurn(t); },
       (file) => this.recordFile(file, t),
@@ -470,64 +562,68 @@ export class OrganizerChatStore {
   }
 
   /**
-   * Same chat, answered by the operator's own Claude Code (desktop app only). Claude keeps its own
-   * conversation; this chat stores its session id and resumes it on the next message.
+   * Same chat, answered by an agent program on the operator's PC (Claude Code, OpenCode; desktop app only). The program
+   * keeps its own conversation; this chat stores its session id and resumes it on the next message.
    */
-  async sendClaude(text: string, context?: { prefix: string; label: string }, model?: string, effort?: string) {
+  async sendAgent(agent: AgentId, text: string, context?: ChatContext, model?: string, effort?: string, auto?: string) {
     text = text.trim();
-    const claude = window.mrgoose?.claude;
-    if (this.streaming() || this.uploading() || !text) return;
-    if (!claude) { this.toast.err('Claude is available in the desktop app only'); return; }
-    const t = this.begin();
+    const program = window.mrgoose?.[agent], name = AGENTS[agent];
+    if (this.running().has(auto ?? this.activeId()) || this.uploading() || !text) return;
+    if (!program) { this.toast.err(`${name} is available in the desktop app only`); return; }
+    const t = this.begin(auto);
+    if (!auto) this.lastSend.set(t.id, { mode: agent, context, model, effort });
+    t.models = context?.batch?.length || undefined;
     const results = this.takeResults(t); context = this.withResults(context, results);
     t.convo.push({ role: 'user', content: text });
     this.edit(t, v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
-    this.save();
+    this.saveTurn(t);
     const requestId = crypto.randomUUID();
-    t.claudeRequest = requestId;
+    t.request = { agent, id: requestId };
     let full = '';
     const tools: string[] = [];
     const writes: WrittenTry[] = t.writing = [];   // tries written into the Arena this turn
     const calls = new Map<string, { name: string; label: string }>();   // tool calls awaiting their result
-    const session = (id: string) => { t.claudeSession = id; if (this.isActive(t)) this.claudeSession = id; };
+    const session = (id: string) => { t.sessions = { ...t.sessions, [agent]: id }; if (this.isActive(t)) this.agentSessions = t.sessions; };
     await new Promise<void>(resolve => {
       let finished = false;
       let off: () => void = () => {};
       const finish = (ok: boolean, message?: string) => {
         if (finished) return; finished = true; off();
-        if (!ok && !full && !calls.size) results.giveBack();   // Claude never got to work: the results are still unread
+        if (!ok && !full && !calls.size) results.giveBack();   // the agent never got to work: the results are still unread
         this.stopPendingConfirms(t);
         if (!ok && message) this.appendAsst(t, 'text', (full ? '\n\n' : '') + message);
         if (full) t.convo.push({ role: 'assistant', content: full });
         this.arenaLine(t, tools, writes);
-        t.claudeRequest = null; this.end(t); this.filesRevision.update(n => n + 1); this.saveTurn(t); this.adopt(); this.settle(t);
+        t.request = null; this.end(t); this.filesRevision.update(n => n + 1); this.saveTurn(t); this.adopt(); this.settle(t); this.afterTurn(t.id, ok);
         resolve();
       };
-      off = claude.onEvent((e: ClaudeEvent) => {
+      off = program.onEvent((e: ClaudeEvent) => {
         if (e.requestId !== requestId) return;
-        if (e.type === 'session') { session(e.sessionId); if (e.model) this.claudeModelUsed.set(e.model); this.saveTurn(t); }
+        if (e.type === 'session') { session(e.sessionId); if (e.model && agent === 'claude') this.claudeModelUsed.set(e.model); this.saveTurn(t); }
         else if (e.type === 'text') { full += e.text; this.appendAsst(t, 'text', e.text); }
         else if (e.type === 'toolResult') {
           // the Arena line only counts calls that worked: a refused arena_write must not read "Filled"
           const call = calls.get(e.id); if (!call) return;
-          if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena }); }
+          if (e.ok && e.batches) this.onBatchRead(t, e.batches);
+          if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena, unset: t.models });
+            else if (call.name === 'arena_target' && writes.length) writes[writes.length - 1].unset = undefined; }   // it sets the tab of the try just written
         }
         else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const label = e.detail?.title || '';
           // no id (older events): counted as before
           if (e.id) calls.set(e.id, { name, label }); else { tools.push(name); if (name === 'arena_write') writes.push({ title: label || undefined }); }
           this.edit(t, v => [...v, { type: 'tool', text: toolLine(name, e.detail) }]); this.saveTurn(t); }
         else if (e.type === 'thinking') this.appendAsst(t, 'reasoning', e.text);
-        else if (e.type === 'done') { if (e.sessionId) session(e.sessionId); finish(e.ok, e.ok ? undefined : (e.message || 'Claude stopped with an error.')); }
+        else if (e.type === 'done') { if (e.sessionId) session(e.sessionId); finish(e.ok, e.ok ? undefined : (e.message || `${name} stopped with an error.`)); }
       });
-      claude.send({ requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: t.claudeSession || undefined, model: model || undefined, effort: effort || undefined,
+      program.send({ requestId, prompt: context?.prefix ? `${context.prefix}\n\n${text}` : text, sessionId: t.sessions[agent] || undefined, model: model || undefined, effort: effort || undefined,
         chat: { id: t.id, label: this.titleOf(t.id), challenge: this.challengeOf(t.slug) } })
-        .then(r => { if (!r.ok) finish(false, `Claude could not start: ${r.message}`); })
-        .catch(() => finish(false, 'Claude could not start.'));
+        .then(r => { if (!r.ok) finish(false, `${name} could not start: ${r.message}`); })
+        .catch(() => finish(false, `${name} could not start.`));
     });
   }
 
-  /** Stop the Claude turn of the chat on screen (the process is ended in the desktop app; Chrome is freed). */
-  stopClaude() { const t = this.live.get(this.activeId()) ?? null; this.stopPendingConfirms(t); if (t?.claudeRequest) void window.mrgoose?.claude?.cancel(t.claudeRequest); }
+  /** Stop the turn of the chat on screen (the program is ended in the desktop app; Chrome is freed). */
+  stopAgent() { const t = this.live.get(this.activeId()) ?? null; this.stopPendingConfirms(t); if (t?.request) void window.mrgoose?.[t.request.agent]?.cancel(t.request.id); }
 
   toggleReasoning(i: number) { this.view.update(v => { const a = [...v]; if (a[i]) a[i] = { ...a[i], reasoningOpen: !a[i].reasoningOpen }; return a; }); }
 
@@ -569,14 +665,16 @@ export class OrganizerChatStore {
       const pw = window.mrgoose!.playwright as any;
       const objective = typeof args.objective === 'string' ? args.objective : undefined;
       const r = a.name === 'arena_form' ? await pw.arenaForm(objective, turn)
-        : a.name === 'arena_response' ? await pw.arenaResponse(turn)
-        : a.name === 'arena_target' ? await pw.arenaTarget(typeof args.scenario === 'string' ? args.scenario : undefined, typeof args.model === 'string' ? args.model : undefined, turn)
+        : a.name === 'arena_response' ? await pw.arenaResponse(turn, Array.isArray(args.models) ? args.models : undefined, args.beforeSubmit === true)
+        : a.name === 'arena_target' ? await pw.arenaTarget(typeof args.scenario === 'string' ? args.scenario : undefined, typeof args.model === 'string' ? args.model : undefined, turn, Array.isArray(args.models) ? args.models : undefined)
         : await pw.arenaWrite(args.injections, typeof args.title === 'string' ? args.title : undefined, objective, typeof args.tabs === 'number' ? args.tabs : undefined, typeof args.model === 'string' ? args.model : undefined,
           args.identity && typeof args.identity === 'object' && !Array.isArray(args.identity) ? args.identity : undefined,
           { followUp: args.followUp === true, copy: typeof args.copy === 'number' ? args.copy : undefined, replace: args.replace === true, turn });
       res = r?.ok ? { ok: true, note: JSON.stringify(trimArenaResult(a.name, r.result)) } : { ok: false, note: `${r?.code || 'ERROR'}: ${r?.note || ''}`.trim() };
+      if (r?.ok && a.name === 'arena_response' && t) this.onBatchRead(t, r.result);
+      if (r?.ok && a.name === 'arena_target' && t) this.edit(t, v => { const at = v.map(x => x.type === 'arena').lastIndexOf(true); return at >= t.from && v[at].unset ? v.map((x, i) => i === at ? { ...x, unset: undefined } : x) : v; });
       if (r?.ok && a.name === 'arena_write') { const w = r.result || {};   // the "Filled" line, with the try's code: it leads to its tab and gets its result
-        this.edit(t, v => [...v, this.filledLine({ title: typeof args.title === 'string' ? args.title : undefined, tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined, code: typeof w.tryCode === 'string' ? w.tryCode : undefined, copy: +(/·(\d+)$/.exec(String(w.tryTab ?? ''))?.[1] ?? 0) || undefined })]); }
+        this.edit(t, v => [...v, this.filledLine({ unset: t?.models, title: typeof args.title === 'string' ? args.title : undefined, tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined, code: typeof w.tryCode === 'string' ? w.tryCode : undefined, copy: +(/·(\d+)$/.exec(String(w.tryTab ?? ''))?.[1] ?? 0) || undefined })]); }
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     else if ((a.name === 'env_open' || a.name === 'env_read' || a.name === 'env_click') && (window.mrgoose?.playwright as any)?.envOpen) {
@@ -588,9 +686,7 @@ export class OrganizerChatStore {
         : await pw.envClick(args.site, args.ref, turn);
       res = r?.ok ? { ok: true, note: JSON.stringify(r.result) } : { ok: false, note: `${r?.code || 'ERROR'}: ${r?.note || ''}`.trim() };
     }
-    else if (['arena_read', 'arena_snapshot'].includes(a.name) && !args.tabId) throw new Error('Explicit tabId required');
-    else if (a.name === 'arena_tabs') { res = { ok: true, note: JSON.stringify(await this.arena.list()) }; }
-    else if (a.name === 'arena_form' || a.name === 'arena_models' || a.name === 'arena_look' || a.name === 'arena_write' || a.name === 'arena_click' || a.name === 'arena_navigate' || a.name === 'arena_screenshot' || a.name.startsWith('env_')) {
+    else if (a.name === 'arena_form' || a.name === 'arena_models' || a.name === 'arena_write' || a.name.startsWith('env_')) {
       const agent = window.mrgoose?.tabs?.agent;
       if (!agent) throw new Error('The Arena tools need the desktop app');
       const call: any = { ...args };
@@ -602,12 +698,6 @@ export class OrganizerChatStore {
         this.edit(t, v => [...v, this.filledLine({ title: typeof w.title === 'string' ? w.title : undefined, tab: typeof w.arenaTab === 'string' ? w.arenaTab : undefined,
           slot: typeof w.slot === 'string' ? w.slot : undefined, tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined, code: typeof w.tryCode === 'string' ? w.tryCode : undefined })]); }
     }
-    else if (a.name === 'arena_open_tab') { const id = await this.arena.create(args.url); res = { ok: !!id, note: id ? `opened ${id}` : 'failed' }; }
-    else if (a.name === 'arena_read') res = await this.arena.read(args.selector, args.tabId);
-    else if (a.name === 'arena_snapshot') res = await this.arena.snapshot(args.selector, args.tabId);
-    else if (a.name === 'arena_list_tabs') res = { ok: true, note: JSON.stringify(await this.arena.list()) };
-    else if (a.name === 'arena_select_tab') res = { ok: true, note: JSON.stringify(await this.arena.select(args.id)) };
-    else if (a.name === 'arena_close_tab') res = { ok: true, note: JSON.stringify(await this.arena.close(args.id)) };
     else res = { ok: false, note: 'unknown page action' };
     } catch (error) { res = { ok: false, note: error instanceof Error ? error.message : 'Page action failed' }; }
     finally { clearInterval(waiting); }

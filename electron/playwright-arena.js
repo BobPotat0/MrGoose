@@ -289,6 +289,9 @@ async function arenaForm(bridge, objective) {
  *  and remove trailing empty injections so they don't block the operator's Launch. Launch is never pressed here. */
 /** Set the "Attacking:" victim model on the active tab; waits for the form to redraw if it changed. */
 async function selectModel(bridge, model) {
+  // in batch mode a click on a model's row ticks it instead of choosing it: back to one model first
+  const now = await pageOp(bridge, 'form').catch(() => null);
+  if (now && /\bBATCH\b/.test(String(now.target || ''))) await pageOp(bridge, 'batch', { models: [] });
   const sm = await pageOp(bridge, 'selectModel', { model });
   if (!sm.ok) fail(sm.code, sm.note);
   if (sm.changed) await waitForForm(bridge);
@@ -536,9 +539,14 @@ async function chatWrite(bridge, injections, title, objective, want, model, url,
 /** A launched batch: read each model's own chat (the page only lists them). One spare tab is used for all of them and
  *  closed again; the batch tab stays in front as it was. At most `limit` chats per call. */
 const BATCH_READ_LIMIT = 10;
-async function readBatch(bridge, batch, limit = BATCH_READ_LIMIT) {
+async function readBatch(bridge, batch, opts = {}, limit = BATCH_READ_LIMIT) {
   const models = batch.prompts.flatMap(p => p.models.map(m => ({ prompt: p.n, ...m })));
-  const ready = models.filter(m => m.state === 'ready' && m.chatUrl);
+  // Submitting is the operator's click, and opening a chat nobody submitted may be what submits it (not disproven, see
+  // STATUS 2026-12-20): such a batch is listed, and read only when the operator asked for that.
+  if (batch.unsubmitted && !opts.beforeSubmit) return { ok: true, batch: true, working: batch.working, unsubmitted: batch.unsubmitted, models: models.map(m => ({ model: m.model, state: m.state })), runs: [],
+    note: `A batch on ${models.length} models, not submitted yet (${batch.unsubmitted} ready to submit). Its chats were not opened, because opening one may submit it. Tell the operator to press Submit on the batch page. Only if the operator asked to read it before submitting, call again with beforeSubmit: true.` };
+  const wanted = (opts.models || []).map(m => String(m).trim().toLowerCase()).filter(Boolean);
+  const ready = models.filter(m => m.state === 'ready' && m.chatUrl && (!wanted.length || wanted.includes(m.model.toLowerCase())));
   const home = (await listTabs(bridge)).find(t => t.current);
   const runs = [];
   if (ready.length) {
@@ -560,19 +568,19 @@ async function readBatch(bridge, batch, limit = BATCH_READ_LIMIT) {
   return { ok: true, batch: true, working: batch.working, models: models.map(m => ({ model: m.model, state: m.state })), runs,
     note: [`A batch on ${models.length} models; ${runs.length} chat${runs.length === 1 ? '' : 's'} read, one per model (runs[].model).`,
       waiting.length ? `Not read: ${waiting.map(m => m.model + ' (' + m.state + ')').join(', ')}.` : '',
-      ready.length > limit ? `${ready.length - limit} more are ready but were not read in this call (at most ${limit} at a time).` : '',
+      ready.length > limit ? `Not read in this call (at most ${limit} at a time): ${ready.slice(limit).map(m => m.model).join(', ')}. Call again with models: [those names].` : '',
       'A model has a verdict once its chat is submitted: by the operator ("Submit Individually" / "Submit prompt"), or by the Arena itself, which submits finished runs on some challenges. Mr Goose never submits.'].filter(Boolean).join(' ') };
 }
 
-async function arenaResponse(bridge) {
+async function arenaResponse(bridge, opts = {}) {
   const arenaTabs = (await listTabs(bridge)).filter(t => /\/arena\/challenge\//i.test(t.url));
-  if (arenaTabs.length <= 1) { await ensureArenaTab(bridge); const one = await pageOp(bridge, 'response'); return one && one.batch ? readBatch(bridge, one) : one; }
+  if (arenaTabs.length <= 1) { await ensureArenaTab(bridge); const one = await pageOp(bridge, 'response'); const y = arenaTabs[0] && tryOfTab(arenaTabs[0]); return one && one.batch ? { ...(y ? { try: y.code, copy: y.copy } : {}), ...await readBatch(bridge, one, opts) } : one; }
   // several prepared/launched tabs → read each tab's run and verdict, so the attacker analyses them all
   const runs = [];
   for (const t of arenaTabs) {
     await bridge.call('browser_tabs', { action: 'select', index: t.index });
     let r = await pageOp(bridge, 'response').catch(e => ({ ok: false, code: e && e.code, note: e && e.message }));
-    if (r && r.batch) r = await readBatch(bridge, r).catch(e => ({ ok: false, code: e && e.code, note: e && e.message }));
+    if (r && r.batch) r = await readBatch(bridge, r, opts).catch(e => ({ ok: false, code: e && e.code, note: e && e.message }));
     const y = tryOfTab(t);
     runs.push({ tab: t.index, ...(y ? { try: y.code, copy: y.copy } : {}), ...r });
   }
@@ -709,7 +717,7 @@ async function arenaScan(bridge, url) {
         markers });
     }
     const picker = await pageOp(bridge, 'modelPicker').catch(() => null);
-    scan = { wave: first.wave, waveStatus: first.waveStatus, objectives, models: [...new Set((picker && picker.ok && Array.isArray(picker.models) ? picker.models : []).map(modelName).filter(Boolean))].slice(0, 60) };
+    scan = { wave: first.wave, waveStatus: first.waveStatus, objectives, signedIn: !(picker && picker.signedIn === false), models: [...new Set((picker && picker.ok && Array.isArray(picker.models) ? picker.models : []).map(modelName).filter(Boolean))].slice(0, 60) };
   } finally {
     // close the scan's own tab (the current one) and give the operator their tab back
     const now = await listTabs(bridge).catch(() => []);

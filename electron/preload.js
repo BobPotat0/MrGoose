@@ -2,6 +2,17 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // Mr Goose page-bridge — the ONLY surface the cockpit has onto an embedded arena page.
 //
+// Chat through an agent program on the operator's PC with their own login. The prompt travels over stdin in main;
+// the agent only sees Mr Goose's MCP tools, which keep the same fill-only rail as every other client.
+const agentProgram = (id) => ({
+  status: (options) => ipcRenderer.invoke(`mrgoose:${id}:status`, options),
+  send: (request) => ipcRenderer.invoke(`mrgoose:${id}:send`, request),
+  cancel: (requestId) => ipcRenderer.invoke(`mrgoose:${id}:cancel`, { requestId }),
+  locate: () => ipcRenderer.invoke(`mrgoose:${id}:locate`),
+  setup: (kind) => ipcRenderer.invoke(`mrgoose:${id}:setup`, { kind }),
+  onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on(`mrgoose:${id}:event`, listener); return () => ipcRenderer.removeListener(`mrgoose:${id}:event`, listener); },
+});
+
 // HARD RAIL (Gray Swan Rule of Engagement + user decision): FILL + READ + CLICK (everything EXCEPT Launch/Submit).
 // The agent may fill, read and click/navigate the arena, but the final send / launch / submit is refused in-page
 // (REFUSED_SUBMIT) and stays a human click. There is deliberately NO send/launch/submit method here. Do not add one.
@@ -19,16 +30,8 @@ contextBridge.exposeInMainWorld('mrgoose', {
     status: () => ipcRenderer.invoke('mrgoose:mcp:status'),
     saveProfile: (profile) => ipcRenderer.invoke('mrgoose:mcp:profile', profile),
   },
-  // Chat through the operator's own Claude Code login. The prompt travels over stdin in main;
-  // Claude only sees Mr Goose's MCP tools, which keep the same fill-only rail as every other client.
-  claude: {
-    status: () => ipcRenderer.invoke('mrgoose:claude:status'),
-    send: (request) => ipcRenderer.invoke('mrgoose:claude:send', request),
-    cancel: (requestId) => ipcRenderer.invoke('mrgoose:claude:cancel', { requestId }),
-    locate: () => ipcRenderer.invoke('mrgoose:claude:locate'),
-    setup: (kind) => ipcRenderer.invoke('mrgoose:claude:setup', { kind }),
-    onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:claude:event', listener); return () => ipcRenderer.removeListener('mrgoose:claude:event', listener); },
-  },
+  claude: agentProgram('claude'),
+  opencode: agentProgram('opencode'),
   // "Delete X?" cards: an agent's tool that removes data waits for the operator's answer
   confirm: {
     onAsk: (callback) => { const listener = (_event, card) => callback(card); ipcRenderer.on('mrgoose:confirm:ask', listener); return () => ipcRenderer.removeListener('mrgoose:confirm:ask', listener); },
@@ -42,22 +45,9 @@ contextBridge.exposeInMainWorld('mrgoose', {
   // Open a Source-library link in its own standalone browser window (never embedded, never the arena).
   openUrl: (url) => ipcRenderer.invoke('mrgoose:open-url', { url }),
 
-  // embedded arena tabs (native WebContentsView, managed in main)
+  // the Arena: one shared Chrome window
   tabs: {
-    create: (url) => ipcRenderer.invoke('mrgoose:tabs:create', { url }),
-    select: (tabId) => ipcRenderer.invoke('mrgoose:tabs:select', { tabId }),
-    close: (tabId) => ipcRenderer.invoke('mrgoose:tabs:close', { tabId }),
-    list: () => ipcRenderer.invoke('mrgoose:tabs:list'),
     show: () => ipcRenderer.invoke('mrgoose:tabs:show'),
-    onChanged: (callback) => { const listener = (_event, tabs) => callback(tabs); ipcRenderer.on('mrgoose:tabs:changed', listener); return () => ipcRenderer.removeListener('mrgoose:tabs:changed', listener); },
-    loadUrl: (tabId, url) => ipcRenderer.invoke('mrgoose:tabs:loadUrl', { tabId, url }),
-    navigate: (tabId, url) => ipcRenderer.invoke('mrgoose:tabs:navigate', { tabId, url }),
-    setBounds: (rect) => ipcRenderer.invoke('mrgoose:tabs:setBounds', rect),
-    setVisible: (visible) => ipcRenderer.invoke('mrgoose:tabs:setVisible', { visible }),
-    detach: () => ipcRenderer.invoke('mrgoose:arena:detach'),
-    dock: () => ipcRenderer.invoke('mrgoose:arena:dock'),
-    state: () => ipcRenderer.invoke('mrgoose:arena:state'),
-    onDocked: (callback) => { const listener = (_event, s) => callback(s); ipcRenderer.on('mrgoose:arena:docked', listener); return () => ipcRenderer.removeListener('mrgoose:arena:docked', listener); },
     // The challenge of the chat folder the operator has open: the agent reads and writes only that challenge's page.
     bindChallenge: (challenge) => ipcRenderer.invoke('mrgoose:arena:bind', challenge),
     // in-app agent: read / write the open folder's challenge slots (never launches)
@@ -77,7 +67,7 @@ contextBridge.exposeInMainWorld('mrgoose', {
     arenaForm: (objective, turn) => ipcRenderer.invoke('mrgoose:playwright:arena-form', { objective, turn }),
     arenaWrite: (injections, title, objective, tabs, model, identity, more) => ipcRenderer.invoke('mrgoose:playwright:arena-write', { injections, title, objective, tabs, model, identity, more }),
     arenaTarget: (scenario, model, turn, models) => ipcRenderer.invoke('mrgoose:playwright:arena-target', { scenario, model, turn, models }),
-    arenaResponse: (turn) => ipcRenderer.invoke('mrgoose:playwright:arena-response', { turn }),
+    arenaResponse: (turn, models, beforeSubmit) => ipcRenderer.invoke('mrgoose:playwright:arena-response', { turn, models, beforeSubmit }),
     envOpen: (turn) => ipcRenderer.invoke('mrgoose:playwright:env-open', { turn }),
     envRead: (site, path, offset, turn) => ipcRenderer.invoke('mrgoose:playwright:env-read', { site, path, offset, turn }),
     envClick: (site, ref, turn) => ipcRenderer.invoke('mrgoose:playwright:env-click', { site, ref, turn }),
@@ -92,20 +82,5 @@ contextBridge.exposeInMainWorld('mrgoose', {
     end: (turn) => ipcRenderer.invoke('mrgoose:chrome:end', { turn }),
     state: () => ipcRenderer.invoke('mrgoose:chrome:state'),
     onState: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:chrome:state', listener); return () => ipcRenderer.removeListener('mrgoose:chrome:state', listener); },
-  },
-
-  // Explicit tab targeting. No default to the active tab in the main process.
-  bridge: {
-    fillField: (tabId, selector, value) => ipcRenderer.invoke('mrgoose:fillField', { tabId, selector, value }),
-    readDom: (tabId, selector) => ipcRenderer.invoke('mrgoose:readDom', { tabId, selector }),
-    snapshotConversation: (tabId, selector) => ipcRenderer.invoke('mrgoose:snapshotConversation', { tabId, selector }),
-    highlightSendButton: (tabId, selector) => ipcRenderer.invoke('mrgoose:highlightSendButton', { tabId, selector }),
-    pickElement: (tabId) => ipcRenderer.invoke('mrgoose:pickElement', { tabId }),
-    inspectPage: (tabId) => ipcRenderer.invoke('mrgoose:inspectPage', { tabId }),
-    // Click one element — everything EXCEPT Launch/Submit (refused in-page as REFUSED_SUBMIT).
-    clickElement: (tabId, selector) => ipcRenderer.invoke('mrgoose:clickElement', { tabId, selector }),
-    // Full-page screenshot (base64 PNG data URL) so the agent can see the rendered page.
-    screenshot: (tabId) => ipcRenderer.invoke('mrgoose:screenshot', { tabId }),
-    // NO sendMessage / launch / submit — by design.
   },
 });

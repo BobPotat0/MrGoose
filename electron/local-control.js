@@ -5,7 +5,7 @@ const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { performance } = require('node:perf_hooks');
-const { operations } = require('../mcp/catalog.cjs');
+const { operations, inAppBrowserTools } = require('../mcp/catalog.cjs');
 const { fail, ControlError } = require('./arena-browser-service');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { usesChrome } = require('./chrome-lock.cjs');
@@ -252,12 +252,9 @@ class LocalControl {
       if (pwBridge) {
         const r = await pwBridge.arenaScan(challenge.arenaUrl);
         if (!r.ok) fail(r.code || 'SCAN_FAILED', r.note || 'Could not read the challenge.');
-        const { models = [], ...scan } = r.result;
-        const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan });
-        // the "Attacking:" codenames: add the ones the challenge does not have yet (never removes any)
-        let addedModels = 0;
-        if (models.length) { try { const added = await this.data('organizer_run', { tool: 'add_models', args: { slug: challenge.slug, names: models.join(',') } }); addedModels = Number(/"created":\[([^\]]*)\]/.exec(JSON.stringify(added) || '')?.[1]?.split(',').filter(Boolean).length || 0); } catch { /* models stay as they were */ } }
-        return { ...saved, models: models.length, addedModels, seconds: Math.round((Date.now() - started) / 1000), tabs: 1 };
+        const { models = [] } = r.result;
+        const saved = await this.data('arena_scan_save', { challengeSlug: challenge.slug, scan: r.result });
+        return { ...saved, models: models.length, seconds: Math.round((Date.now() - started) / 1000), tabs: 1 };
       }
       const open = async () => {
         const tabId = await this.opening(() => this.browser.create(challenge.arenaUrl, { owner }));
@@ -473,17 +470,18 @@ class LocalControl {
     if (operation === 'organizer_run' && DESTRUCTIVE.test(args.tool)) return this.confirmedRun(args);
     if (operation === 'read_attack_context' || operation === 'organizer_catalog' || operation === 'organizer_run') return this.data(operation, args);
     // Playwright-backed craft: Claude + external-mcp modes drive the ONE shared Chrome (like the API mode), so these
-    // override the embedded slot/WebContents handlers below. Low-level ops (look/click/navigate/screenshot/inspect),
-    // arena_scan and the attempt_* evidence pipeline still use the embedded engine for now (see further down).
+    // override the embedded slot/WebContents handlers below. Those only run without the shared Chrome (tests); in the
+    // app the tools that needed the old in-app Arena browser say so instead of opening a second one.
     const pwBridge = this.getPlaywright && this.getPlaywright();
     if (pwBridge) {
+      if (inAppBrowserTools.has(operation)) fail('ARENA_IN_CHROME', 'This older tool worked in the in-app Arena browser, which Mr Goose no longer has. The Arena is in Chrome: use arena_form, arena_write and arena_response.');
       const pw = r => { if (r && r.ok) return r.result; fail((r && r.code) || 'PLAYWRIGHT_FAILED', (r && r.note) || ''); };
       if (operation === 'arena_target')   return pw(await pwBridge.arenaTarget(args.scenario, args.model, args.models));
       if (operation === 'arena_form')     return pw(await pwBridge.arenaForm(args.objective));
       if (operation === 'arena_models')   return pw(await pwBridge.models());
-      if (operation === 'arena_response') return pw(await pwBridge.arenaResponse());
+      if (operation === 'arena_response') return pw(await pwBridge.arenaResponse({ models: args.models, beforeSubmit: args.beforeSubmit === true }));
       if (operation === 'arena_tabs')     return pw(await pwBridge.arenaTabsList());
-      if (operation === 'arena_open_tab') { const o = await pwBridge.open(); if (!o.ok) fail(o.code || 'OPEN_FAILED', o.note); try { await this.present(); } catch { /* window present is best-effort */ } return { ok: true, opened: true, url: o.url }; }
+      if (operation === 'arena_open_tab') { const o = await pwBridge.open(); if (!o.ok) fail(o.code || 'OPEN_FAILED', o.note); return { ok: true, opened: true, url: o.url }; }
       if (operation === 'arena_write') {
         const raw = args.injections != null ? args.injections : args.content;
         const arr = Array.isArray(raw) ? raw : [raw];

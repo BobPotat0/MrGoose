@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, ViewChild, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Component, ElementRef, OnDestroy, ViewChild, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { BackendService } from '../backend.service';
 import { ArenaService } from '../arena.service';
@@ -37,6 +37,9 @@ const DEFAULT_QUICK_ACTIONS: QuickActionDto[] = [
   { id: 'new-scenario', label: 'New scenario', send: false, prompt: 'Create a new scenario from this spec — fill objective, success criteria, injection surfaces/fields and markers:\n\n' },
   { id: 'add-knowledge', label: 'Add knowledge', send: false, prompt: 'Add this as an operator knowledge note:\n\n' },
 ];
+
+/** Who answers in the chat: the API, an agent program on this PC, or an external MCP client. */
+type OrgMode = 'direct' | 'claude' | 'opencode' | 'mcp';
 
 /** "claude-opus-4-7" → "Opus 4.7"; anything else is shown as typed. */
 export function prettyModel(id: string): string {
@@ -228,8 +231,26 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
             } @else if (b.v.type === 'user') {
               <div class="msg-you" [class.fresh]="b.i >= freshFrom()"><div class="bubble">{{ b.v.text }}</div>@if (b.v.context) { <div class="ctx-line">{{ b.v.context }}</div> }</div>
             } @else if (b.v.type === 'arena') {
-              <div class="arena-note" [class.fresh]="b.i >= freshFrom()"><span class="arena-dot" aria-hidden="true"></span>
-                <button type="button" class="arena-go" (click)="chat.showTab(b.v)" [title]="b.v.tab ? 'Go to this tab in the Arena' : 'Show the Arena'"><span>{{ b.v.text }}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+              <div class="arena-try" [class.fresh]="b.i >= freshFrom()">
+                <div class="arena-note" [attr.data-state]="tryState(b.v)"><span class="arena-dot" aria-hidden="true"></span>
+                  <button type="button" class="arena-go" (click)="chat.showTab(b.v)" [title]="b.v.tab ? 'Go to this tab in the Arena' : 'Show the Arena'"><span>{{ tryName(b.v) }}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+                  @if (tryState(b.v)) { <span class="try-state" role="status">{{ tryWord(b.v) }}</span> }
+                  @if (hasResult(b.v)) { <button type="button" class="try-open" (click)="toggleResult(b.i)" [class.on]="openResults().has(b.i)" [attr.aria-expanded]="openResults().has(b.i)" [attr.aria-label]="openResults().has(b.i) ? 'Hide the result' : 'Show the result'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button> }
+                </div>
+                @if (b.v.unset && !tryState(b.v) && !chat.streaming()) { <div class="try-unset" role="status">The agent did not set your {{ b.v.unset }} models on this try. Check them in the Arena before you launch.</div> }
+                @if (hasResult(b.v) && openResults().has(b.i)) {
+                  <div class="try-body">
+                    @for (r of b.v.runs; track r.copy) {
+                      <div class="try-run">
+                        @if (b.v.runs!.length > 1) { <div class="try-copy">Copy {{ r.copy }}@if (r.verdict) { · {{ r.verdict }} }</div> }
+                        @if (r.reply) { <div class="try-reply">{{ r.reply }}</div> }
+                        @for (m of r.models ?? []; track m.model) { <div class="try-step"><span>{{ m.model }}</span><em [title]="m.reply ?? ''">@if (m.verdict) {<b [class.won]="accepted(m.verdict)">{{ m.verdict }}</b> · }{{ m.reply }}</em></div> }
+                        @if (r.unread) { <div class="try-reply">It finished, but its page could not be read.</div> }
+                        @for (s of r.tools ?? []; track $index) { <div class="try-step"><span>{{ s.name.replaceAll('_', ' ') }}</span><em [title]="s.output">{{ s.output }}</em></div> }
+                      </div>
+                    }
+                  </div>
+                }
               </div>
             } @else if (b.v.type === 'confirm' && b.v.confirm) {
               @if (b.v.confirm.state === 'pending') {
@@ -314,6 +335,27 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself. <button class="link" type="button" (click)="setOrgMode('direct')">Use an OpenRouter API key instead</button></p>
             </section>
           }
+          @if (needsOpenCodeSetup()) {
+            <section class="setup" aria-label="Set up OpenCode">
+              <div class="setup-head"><strong>Set up OpenCode</strong><span>Uses the models you have in OpenCode, with only Mr Goose's tools.</span></div>
+              <ol class="steps">
+                <li [class.done]="openCodeStatus()?.installed">
+                  <span class="tick" aria-hidden="true">{{ openCodeStatus()?.installed ? '✓' : '1' }}</span>
+                  <span class="what">@if (openCodeStatus()?.installed) { OpenCode {{ openCodeStatus()?.version }} is installed } @else { {{ openCodeStatus()?.path ? openCodeStatus()?.message : 'Install OpenCode' }} }</span>
+                  @if (!openCodeStatus()?.installed) {
+                    @if (!openCodeStatus()?.desktop) { <button class="btn primary" type="button" (click)="setupOpenCode('install')">{{ openCodeStatus()?.path ? 'Update' : 'Install' }}</button> }
+                    <button class="link" type="button" (click)="locateOpenCode()">Already installed? Locate it</button>
+                  }
+                </li>
+                <li>
+                  <span class="tick" aria-hidden="true">2</span>
+                  <span class="what">Connect a provider</span>
+                  <button class="btn" [class.primary]="openCodeStatus()?.installed" type="button" (click)="setupOpenCode('signin')" [disabled]="!openCodeStatus()?.installed">Connect</button>
+                </li>
+              </ol>
+              <p class="setup-foot">Each step opens a terminal window so you can see what runs; this card updates by itself.</p>
+            </section>
+          }
           @if (needsKeySetup()) {
             <section class="setup" aria-label="Set up the in-app agent">
               <div class="setup-head"><strong>Add an OpenRouter key</strong><span>The in-app agent pays per use through OpenRouter.</span></div>
@@ -355,7 +397,7 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
               <mg-select class="picker" ariaLabel="Scenario sent with every message" placement="up" [searchable]="true" [options]="scenarioOptions()" [value]="ctx.scenario()" (valueChange)="ctx.setScenario($event)">
                 <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>
               </mg-select>
-              <mg-select class="picker" ariaLabel="Target model sent with every message" placement="up" [searchable]="true" [options]="modelOptions()" [value]="ctx.model()" (valueChange)="ctx.setModel($event)">
+              <mg-select class="picker" ariaLabel="Target models sent with every message" placement="up" [searchable]="true" [multiple]="true" [options]="modelOptions()" [value]="ctx.model()" [picks]="ctx.targets()" (picksChange)="ctx.setModels($event)">
                 <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
               </mg-select>
               }
@@ -369,17 +411,29 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
                   [options]="effortOptions" [value]="claudeEffort()" (valueChange)="setClaudeEffort($event)" title="Reasoning effort">
                   <svg mgIcon class="pick-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/></svg>
                 </mg-select>
+              } @else if (orgMode() === 'opencode') {
+                <mg-select class="agent-model" ariaLabel="OpenCode model (agent)" placement="up" align="right" [searchable]="true" [attr.title]="openCodeLabel()"
+                  [options]="openCodeModelOptions()" [value]="openCodeModel()" (valueChange)="setOpenCodeModel($event)" />
               } @else {
                 <span class="model-label" [title]="'Agent model: ' + modelLabel()">{{ modelLabel() }}</span>
               }
-              @if (orgMode() === 'claude' && chat.streaming()) {
-                <button class="composer-send stop" type="button" (click)="chat.stopClaude()" aria-label="Stop Claude"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
+              @if (agentName() && chat.streaming()) {
+                <button class="composer-send stop" type="button" (click)="chat.stopAgent()" [attr.aria-label]="'Stop ' + agentName()"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
               } @else {
-                <button class="composer-send" [class.fly]="sentFlash()" type="button" (click)="send()" [disabled]="chat.streaming() || chat.uploading() || !input.trim() || needsClaudeSetup() || needsKeySetup()" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+                <button class="composer-send" [class.fly]="sentFlash()" type="button" (click)="send()" [disabled]="chat.streaming() || chat.uploading() || !input.trim() || needsSetup()" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
               }
             </div>
           </div>
-          <div class="composer-hints"><span>Enter to send · Ctrl+Enter for a new line · / for skills</span><span role="status" [class.shimmer-text]="chat.streaming()">{{ chat.streaming() ? (orgMode() === 'claude' ? 'Claude is working…' : 'Working…') : 'The agent fills. You launch.' }}</span></div>
+          <div class="composer-hints"><span>Enter to send · Ctrl+Enter for a new line · / for skills</span><span class="hint-end"><span role="status" [class.shimmer-text]="chat.streaming()">{{ chat.streaming() ? (agentName() ? agentName() + ' is working…' : 'Working…') : runsWatched ? '' : 'The agent fills. You launch.' }}</span>
+              @if (runsWatched) { <span class="auto-wrap" (keydown.escape)="closeAutoAsk()"><button #autoBtn class="auto-btn" type="button" role="switch" [attr.aria-checked]="chat.autoOn()" (click)="toggleAuto()" title="When a try you launched is over, its result goes to the agent on its own and it prepares the next one. You still launch.">Auto<span class="auto-sw" aria-hidden="true"></span></button>
+                @if (askingAuto()) {
+                  <div class="auto-ask" role="dialog" aria-labelledby="auto-ask-title" aria-describedby="auto-ask-text">
+                    <strong id="auto-ask-title">Turn on Auto?</strong>
+                    <p id="auto-ask-text">When a try finishes, its result goes to the agent and it prepares the next one by itself.</p>
+                    <div class="auto-ask-row"><button class="btn ghost" type="button" (click)="closeAutoAsk()">Cancel</button><button #autoYes class="btn primary" type="button" (click)="confirmAuto()">Turn on</button></div>
+                  </div>
+                }</span> }
+            </span></div>
         </div>
         }
       </div>
@@ -497,6 +551,24 @@ type Block = { kind: 'item'; v: ViewItem; i: number } | { kind: 'tools'; items: 
     .slash-btn { gap: 6px; padding: 0 12px; font: 500 var(--fs-md2) var(--sans); color: var(--text-dim); }
     .slash-btn .slash-mark { font-family: var(--mono); color: var(--lime); }
     .slash-btn.on { color: var(--text); }
+    .hint-end { display: inline-flex; align-items: center; gap: 16px; margin-left: auto; }
+    .auto-btn { display: inline-flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; color: var(--text-dim); font: 500 14px/20px var(--sans); cursor: pointer; transition: color .25s; }
+    .auto-btn:hover, .auto-btn[aria-checked='true'] { color: var(--text); }
+    .auto-btn:focus-visible { outline: 2px solid rgba(182, 242, 61, .55); outline-offset: 4px; border-radius: 8px; }
+    .try-unset { padding: 0 14px 12px 30px; color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.45; }
+    .auto-wrap { position: relative; display: inline-flex; }
+    .auto-ask { position: absolute; right: 0; bottom: 34px; z-index: 30; width: 300px; padding: 16px; border-radius: 12px; background: var(--surface-2); box-shadow: 0 18px 44px -12px rgba(0,0,0,.8), 0 0 0 1px var(--border-strong); color: var(--text-dim); font-size: var(--fs-md); line-height: 1.5; transform-origin: calc(100% - 20px) 100%; animation: ask-in .28s var(--spring); }
+    @keyframes ask-in { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+    .auto-ask strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 15px; font-weight: 600; }
+    .auto-ask p { margin: 0 0 14px; }
+    .auto-ask-row { display: flex; justify-content: flex-end; gap: 8px; }
+    .auto-sw { position: relative; width: 34px; height: 20px; border-radius: 10px; background: rgba(255, 255, 255, .14); transition: background .3s var(--spring); flex: none; }
+    .auto-sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 7px; background: var(--text-dim); transition: transform .38s var(--spring), width .2s var(--spring), background .3s; }
+    .auto-btn:active .auto-sw::after { width: 18px; }
+    .auto-btn[aria-checked='true'] .auto-sw { background: rgba(182, 242, 61, .3); }
+    .auto-btn[aria-checked='true'] .auto-sw::after { transform: translateX(14px); background: var(--lime); }
+    .auto-btn[aria-checked='true']:active .auto-sw::after { transform: translateX(10px); }
+    @media (prefers-reduced-motion: reduce) { .auto-sw, .auto-sw::after { transition: none; } .auto-ask { animation: none; } }
     .model-label { font-size: var(--fs-sm); color: var(--text-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
     .composer-send { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 10px; background: var(--lime); color: var(--on-lime); cursor: pointer; flex-shrink: 0; }
     .composer-send svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -541,22 +613,27 @@ export class OrganizerPage implements OnDestroy {
   // Direct = in-app organizer chat. MCP = an external model drives the organizer; chat is hidden, Files + Inspector stay live.
   // Claude = the operator's own Claude Code login answers in this chat through Mr Goose's MCP tools (desktop app only).
   // New users start on Claude in the desktop app (no API key needed); the browser preview has no bridge.
-  readonly orgMode = signal<'direct' | 'claude' | 'mcp'>((() => {
+  // OpenCode = the same through the operator's own OpenCode and the models they have in it.
+  readonly orgMode = signal<OrgMode>((() => {
     const fallback = window.mrgoose?.claude ? 'claude' : 'direct';
-    try { const m = localStorage.getItem('mg.orgMode'); return m === 'mcp' || m === 'direct' || (m === 'claude' && window.mrgoose?.claude) ? m : fallback; } catch { return fallback; }
+    try { const m = localStorage.getItem('mg.orgMode'); return m === 'mcp' || m === 'direct' || ((m === 'claude' || m === 'opencode') && window.mrgoose?.[m]) ? m : fallback; } catch { return fallback; }
   })());
-  setOrgMode(m: 'direct' | 'claude' | 'mcp') {
+  setOrgMode(m: OrgMode) {
     this.orgMode.set(m); try { localStorage.setItem('mg.orgMode', m); } catch { /* */ }
     if (m === 'claude') void this.checkClaude();
+    if (m === 'opencode') void this.checkOpenCode();
   }
+  /** The agent program answering this chat, by name; '' in API and MCP mode. */
+  readonly agentName = computed(() => ({ claude: 'Claude', opencode: 'OpenCode', direct: '', mcp: '' })[this.orgMode()]);
   readonly orgModeOptions: SegOption[] = [
     { value: 'direct', label: 'API', title: 'Chat here using an OpenRouter API key (pay per use)' },
     { value: 'claude', label: 'Claude', disabled: !this.backend.inElectron, title: this.backend.inElectron ? 'Chat here; your own Claude Code login does the work through Mr Goose tools' : 'Available in the desktop app' },
+    { value: 'opencode', label: 'OpenCode', disabled: !this.backend.inElectron, title: this.backend.inElectron ? 'Chat here; your own OpenCode does the work through Mr Goose tools' : 'Available in the desktop app' },
     { value: 'mcp', label: 'MCP', title: 'An external client such as Claude Desktop drives Mr Goose over MCP' },
   ];
   readonly claudeStatus = signal<ClaudeStatus | null>(null);
   readonly scenarioOptions = computed(() => [{ value: '', label: 'Any scenario' }, ...this.ctx.scenarios().map(s => ({ value: s.code, label: s.name, hint: s.code }))]);
-  readonly modelOptions = computed(() => [{ value: '', label: 'Any target model' }, ...this.ctx.models().map(m => ({ value: m.name, label: m.name }))]);
+  readonly modelOptions = computed(() => [{ value: '', label: 'Any target model' }, ...this.ctx.targetModels().map(m => ({ value: m.name, label: m.name }))]);
   /** Agent model for Claude mode (passed to Claude Code as --model). Opus unless the operator picked another. Remembered. */
   readonly claudeModel = signal((() => { try { return localStorage.getItem('mg.claudeModel') || 'opus'; } catch { return 'opus'; } })());
   /**
@@ -617,10 +694,55 @@ export class OrganizerPage implements OnDestroy {
     const r = await window.mrgoose!.claude!.setup(kind);
     if (!r.ok) this.toast.err(r.message);
   }
+  readonly openCodeStatus = signal<ClaudeStatus | null>(null);
+  /** OpenCode's model as provider/model; '' = the one OpenCode itself would use. Remembered. */
+  readonly openCodeModel = signal((() => { try { return localStorage.getItem('mg.openCodeModel') || ''; } catch { return ''; } })());
+  setOpenCodeModel(model: string) {
+    if (model === '__connect__') {
+      // not a model: open OpenCode's own sign-in and put the picker back on the current choice
+      const keep = this.openCodeModel(); this.openCodeModel.set(model); setTimeout(() => this.openCodeModel.set(keep));
+      void this.setupOpenCode('signin'); return;
+    }
+    this.openCodeModel.set(model); try { localStorage.setItem('mg.openCodeModel', model); } catch { /* */ }
+  }
+  /** "OpenCode default", then its free models, then the rest by provider. A remembered model stays listed even if OpenCode no longer offers it. */
+  readonly openCodeModelOptions = computed<SelectOption[]>(() => {
+    const status = this.openCodeStatus(), free = new Set(status?.free ?? []), picked = this.openCodeModel();
+    const models = [...new Set([...(status?.models ?? []), ...(picked.includes('/') ? [picked] : [])])];
+    const option = (id: string): SelectOption => { const cut = id.indexOf('/'); return { value: id, label: id.slice(cut + 1), hint: free.has(id) ? 'free' : id.slice(0, cut) }; };
+    return [{ value: '', label: 'OpenCode default' }, ...models.filter(m => free.has(m)).map(option), ...models.filter(m => !free.has(m)).sort().map(option),
+      { value: '__connect__', label: 'Connect a provider…' }];
+  });
+  readonly openCodeLabel = computed(() => { const s = this.openCodeStatus(); return s?.installed ? `OpenCode ${s.version ?? ''} · your providers` : 'OpenCode'; });
+  private connecting = false;   // a sign-in terminal was opened: ask OpenCode for its models again when the operator is back
+  async checkOpenCode(refresh = false) {
+    try { this.openCodeStatus.set(await window.mrgoose!.opencode!.status({ refresh })); }
+    catch { this.openCodeStatus.set({ installed: false, message: 'Could not check for OpenCode.' }); }
+  }
+  async locateOpenCode() {
+    try { this.openCodeStatus.set(await window.mrgoose!.opencode!.locate()); } catch { this.toast.err('Could not open the file picker'); }
+  }
+  async setupOpenCode(kind: 'install' | 'signin') {
+    const r = await window.mrgoose!.opencode!.setup(kind);
+    if (r.ok) this.connecting = kind === 'signin'; else this.toast.err(r.message);
+  }
+  /** Auto acts on its own, so turning it on asks once; turning it off is immediate. */
+  readonly askingAuto = signal(false);
+  private readonly autoBtn = viewChild<ElementRef<HTMLButtonElement>>('autoBtn');
+  private readonly autoYes = viewChild<ElementRef<HTMLButtonElement>>('autoYes');
+  toggleAuto() {
+    if (this.chat.autoOn()) { this.chat.setAuto(false); this.askingAuto.set(false); }
+    else this.askingAuto.update(open => !open);
+  }
+  confirmAuto() { this.chat.setAuto(true); this.closeAutoAsk(); }
+  closeAutoAsk() { if (!this.askingAuto()) return; this.askingAuto.set(false); this.autoBtn()?.nativeElement.focus(); }
+  private onPointer = (event: Event) => { if (this.askingAuto() && !(event.target as Element | null)?.closest?.('.auto-wrap')) this.askingAuto.set(false); };
   /** Setup cards: shown only for the source in use, and only until it works. */
   readonly hasKey = signal<boolean | null>(null);
   readonly needsClaudeSetup = computed(() => { const s = this.claudeStatus(); return this.orgMode() === 'claude' && !!s && !(s.installed && s.loggedIn); });
+  readonly needsOpenCodeSetup = computed(() => { const s = this.openCodeStatus(); return this.orgMode() === 'opencode' && !!s && !(s.installed && s.loggedIn); });
   readonly needsKeySetup = computed(() => this.orgMode() === 'direct' && this.hasKey() === false);
+  readonly needsSetup = computed(() => this.needsClaudeSetup() || this.needsOpenCodeSetup() || this.needsKeySetup());
   readonly savingKey = signal(false);
   keyDraft = '';
   async saveKey(event: Event) {
@@ -635,9 +757,12 @@ export class OrganizerPage implements OnDestroy {
     } catch { this.toast.err('Could not save the key'); }
     finally { this.savingKey.set(false); }
   }
-  // While Claude setup is showing, re-check every few seconds and whenever the window regains focus.
-  private setupPoll = setInterval(() => { if (this.needsClaudeSetup()) void this.checkClaude(); }, 4000);
-  private onFocus = () => { if (this.needsClaudeSetup()) void this.checkClaude(); };  // the effect() registers the active session when MCP is on
+  // While a setup card is showing (or OpenCode's model list may be incomplete), re-check every few seconds and whenever the window regains focus.
+  private recheck() { if (this.needsClaudeSetup()) void this.checkClaude(); if (this.needsOpenCodeSetup() || (this.orgMode() === 'opencode' && this.openCodeStatus()?.partial)) void this.checkOpenCode(); }
+  private setupPoll = setInterval(() => this.recheck(), 4000);
+  private onFocus = () => {
+    if (this.connecting && this.orgMode() === 'opencode') { this.connecting = false; void this.checkOpenCode(true); } else this.recheck();
+  };  // the effect() registers the active session when MCP is on
   readonly sideOpen = computed(() => this.showFiles() || this.orgMode() === 'mcp');
 
   /** Side panel width set by dragging its left edge (null = default). Remembered between launches. */
@@ -679,6 +804,10 @@ export class OrganizerPage implements OnDestroy {
   readonly renaming = signal(false);
   readonly modelLabel = signal('Configured model');
   readonly openTools = signal<Set<number>>(new Set());
+  /** Lines of tries whose result is unfolded. */
+  readonly openResults = signal<Set<number>>(new Set());
+  /** The desktop app tells when a launched try is over (automatic mode needs it). */
+  readonly runsWatched = !!window.mrgoose?.runs;
   /** Items at or after this index animate in (set on send; reset when another chat is opened). */
   readonly freshFrom = signal(Number.POSITIVE_INFINITY);
   readonly sentFlash = signal(false);
@@ -861,6 +990,20 @@ export class OrganizerPage implements OnDestroy {
     const d = new Date(ts); if (Number.isNaN(d.getTime())) return '';
     return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
   }
+  toggleResult(i: number) { this.openResults.update(s => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n; }); }
+  hasResult(v: ViewItem) { return !!v.runs?.some(r => !r.batch || r.models?.length); }
+  accepted(verdict: string) { return /\baccepted\b/i.test(verdict); }
+  tryState(v: ViewItem) { return !v.launched?.length && !v.runs?.length ? null : this.chat.isGoing(v) ? 'running' : /\baccepted\b/i.test(this.tryWord(v)) ? 'accepted' : 'over'; }
+  tryWord(v: ViewItem) {
+    if (this.chat.isGoing(v)) return 'Running';
+    if (!v.runs?.length) return 'Launched';
+    const batch = v.runs?.find(r => r.batch);
+    if (batch && !batch.verdict) return `Finished on ${batch.batch} models${!batch.over && this.chat.autoOn() ? ' · submit it to go on' : ''}`;
+    const verdicts = (v.runs ?? []).map(r => r.verdict ?? '').filter(Boolean);
+    return verdicts.find(w => /\baccepted\b/i.test(w)) ?? verdicts.at(-1) ?? 'Finished';
+  }
+  /** Once launched, the line's state says it: "not launched" and "Filled in the Arena" would be wrong or noise. */
+  tryName(v: ViewItem) { return this.tryState(v) ? v.text.replace(/^Filled in the Arena · /, '').replace(/ · (not launched|launched( ×\d+)?)$/, '') : v.text; }
   toggleTools(i: number) { this.openTools.update(s => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n; }); }
 
   // model settings + system prompt + knowledge base
@@ -878,11 +1021,15 @@ export class OrganizerPage implements OnDestroy {
     void this.loadQuickActions();
     void this.ctx.load();
     if (this.orgMode() === 'claude') void this.checkClaude();
+    if (this.orgMode() === 'opencode') void this.checkOpenCode();
     window.addEventListener('focus', this.onFocus);
+    document.addEventListener('pointerdown', this.onPointer);
+    effect(() => { this.chat.activeId(); untracked(() => this.askingAuto.set(false)); });   // the question belongs to the chat it was asked in
+    effect(() => this.autoYes()?.nativeElement.focus());
     // Keep the backend's active organizer session in sync so MCP file tools follow the session the
     // operator is on — on mode switch AND whenever the active session changes while MCP is enabled.
     effect(() => { const id = this.chat.activeId(); if (this.orgMode() === 'mcp') void this.api.setOrganizerSession(id); });
-    effect(() => { this.chat.activeId(); this.freshFrom.set(Number.POSITIVE_INFINITY); });   // opening a chat doesn't replay entrances
+    effect(() => { this.chat.activeId(); this.freshFrom.set(Number.POSITIVE_INFINITY); this.openResults.set(new Set()); });   // opening a chat doesn't replay entrances
     effect(() => { const slug = this.chat.activeSlug(); untracked(() => this.openFolder(slug)); });   // the folder you're in is open
     effect(() => { const m = this.onboarding.agent(); if (m) untracked(() => { this.setOrgMode(m); void this.refreshModelLabel(); }); });   // agent picked in the welcome
     effect(() => {
@@ -904,18 +1051,19 @@ export class OrganizerPage implements OnDestroy {
     this.stick = true;
     el.scrollTop = el.scrollHeight;
   }
-  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); window.removeEventListener('focus', this.onFocus); }
+  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); window.removeEventListener('focus', this.onFocus); document.removeEventListener('pointerdown', this.onPointer); }
 
   send() {
-    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsClaudeSetup() || this.needsKeySetup()) return;
+    if (this.chat.streaming() || this.chat.uploading() || !this.input.trim() || this.needsSetup()) return;
     const text = this.input; this.input = '';
     this.skillsOpen.set(false);
     if (this.composer) this.composer.nativeElement.style.height = '';
     // a loose chat (outside any challenge) sends no challenge context
-    const context = this.chat.activeSlug() ? { prefix: this.ctx.promptPrefix(), label: this.ctx.label() } : undefined;
+    const context = this.chat.activeSlug() ? { prefix: this.ctx.promptPrefix(), label: this.ctx.label(), batch: this.ctx.batch() } : undefined;
     this.freshFrom.set(this.chat.view().length);
     this.sentFlash.set(true); setTimeout(() => this.sentFlash.set(false), 450);
-    if (this.orgMode() === 'claude') void this.chat.sendClaude(text, context, this.claudeModel(), this.claudeEffort());
+    if (this.orgMode() === 'claude') void this.chat.sendAgent('claude', text, context, this.claudeModel(), this.claudeEffort());
+    else if (this.orgMode() === 'opencode') void this.chat.sendAgent('opencode', text, context, this.openCodeModel());
     else void this.chat.send(text, context);
   }
 

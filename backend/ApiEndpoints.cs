@@ -33,7 +33,7 @@ public static class ApiEndpoints
                 .Include(x => x.Models).ThenInclude(m => m.States)
                 .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.Slug == slug);
-            return c is null ? Results.NotFound() : Results.Ok(c);
+            return c is null ? Results.NotFound() : Results.Ok(ArenaModelNames.Mark(c));
         });
 
         // ---- World / Environment recon: the operator curates the shared world notes the attacker explored (env_*) ----

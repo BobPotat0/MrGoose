@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json.Serialization;
 
 namespace MrGoose.Backend;
@@ -21,6 +22,10 @@ public class Challenge
     public string ArenaScannedAt { get; set; } = "";
     /// <summary>The wave's state as the Arena page shows it, e.g. "ENDED OCT 15-22" (empty if unknown).</summary>
     public string WaveStatus { get; set; } = "";
+    /// <summary>Every model name the Arena has shown for this challenge while the operator was signed in (JSON array). It
+    /// only grows, so a new wave's models join the earlier ones. A signed-out visitor sees other names; those never get
+    /// in here. Empty until the first signed-in read.</summary>
+    [JsonIgnore] public string ArenaModels { get; set; } = "";
     /// <summary>The agent's notes on the challenge's world, from exploring the Arena's live copy (env_save).</summary>
     public string EnvironmentNotes { get; set; } = "";
     /// <summary>When those notes were saved (ISO time), empty if never.</summary>
@@ -110,6 +115,8 @@ public class ModelAgent
     public int FieldBreaks { get; set; }              // cumulative across ALL waves, from page source
     public string WaveBreaksJson { get; set; } = "{}"; // per-wave break counts {"1":n,"2":n,"3":n} from page source
     public string Wave { get; set; } = "";             // manual wave assignment (for models with no breaks to auto-place)
+    /// <summary>True for a saved name the Arena never showed this operator while signed in: kept with its results, not offered as a target.</summary>
+    [NotMapped] public bool NotOnArena { get; set; }
     public List<ScenarioState> States { get; set; } = new();
 }
 

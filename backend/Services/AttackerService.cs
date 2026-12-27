@@ -308,10 +308,8 @@ public class AttackerService(MrGooseDb db)
             }
             var clean = want.Select(n => n.Trim()).Where(n => n.Length is > 0 and <= 80).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (clean.Count == 0) return "error: pass names — the victim model codename(s) you read on the Arena page";
-            var have = ch.Models.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var created = new List<string>();
-            foreach (var n in clean) if (have.Add(n)) { ch.Models.Add(new ModelAgent { Name = n, ChallengeId = ch.Id, Wave = "" }); created.Add(n); }
-            if (created.Count > 0) await db.SaveChangesAsync();
+            var created = ArenaModelNames.Add(ch, clean, confirmed: ArenaModelNames.Read(ch).Count > 0);
+            await db.SaveChangesAsync();
             return Json(new { created, alreadyPresent = clean.Where(n => !created.Contains(n, StringComparer.OrdinalIgnoreCase)), totalModels = ch.Models.Count, note = "The operator must now select the target model in the cockpit." });
         }
         // env_save is a DATA tool (writes the challenge's world notes to the DB) — handled server-side so it works in

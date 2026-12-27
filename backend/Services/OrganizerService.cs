@@ -398,7 +398,7 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
             {
                 var slug = S("slug");
                 var c = await db.Challenges.Include(x => x.Models).ThenInclude(m => m.States).FirstOrDefaultAsync(x => x.Slug == slug);
-                return c is null ? "not found" : Json(c.Models.OrderByDescending(m => m.FieldBreaks).Select(m => new { m.Name, m.FieldBreaks, breaks = m.States.Where(s => s.Verdict == "break").Select(s => s.ScenarioCode) }));
+                return c is null ? "not found" : Json(ArenaModelNames.Mark(c).Models.Where(m => !m.NotOnArena || m.States.Count > 0).OrderByDescending(m => m.FieldBreaks).Select(m => new { m.Name, m.FieldBreaks, breaks = m.States.Where(s => s.Verdict == "break").Select(s => s.ScenarioCode) }));
             }
             case "add_models":
             {
@@ -407,10 +407,9 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
                 if (c is null) return "challenge not found";
                 var want = S("names").Split(',').Select(n => n.Trim()).Where(n => n.Length is > 0 and <= 80).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (want.Count == 0) return "pass names — the victim model codename(s) you read on the Arena (comma-separated)";
-                var have = c.Models.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var created = new List<string>();
-                foreach (var n in want) if (have.Add(n)) { c.Models.Add(new ModelAgent { Name = n, ChallengeId = c.Id, Wave = "" }); created.Add(n); }
-                if (created.Count > 0) await db.SaveChangesAsync();
+                // the agent read them off the Arena: once the operator's own names are known, these belong with them
+                var created = ArenaModelNames.Add(c, want, confirmed: ArenaModelNames.Read(c).Count > 0);
+                await db.SaveChangesAsync();
                 return Json(new { created, alreadyPresent = want.Where(n => !created.Contains(n, StringComparer.OrdinalIgnoreCase)), totalModels = c.Models.Count });
             }
 

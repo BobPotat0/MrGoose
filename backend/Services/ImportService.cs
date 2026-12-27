@@ -225,6 +225,8 @@ public class ImportService(MrGooseDb db)
                 challenge.Models.Add(agent);
                 modelsUpdated++;
             }
+            // the operator's own page source: once their names are known, these belong with them
+            if (ArenaModelNames.Read(challenge).Count > 0) ArenaModelNames.Add(challenge, challenge.Models.Select(m => m.Name).ToList(), confirmed: true);
             notes.Add($"roster replaced: {modelsUpdated} models, {breaksSet} break states");
         }
         else notes.Add("no modelMap found in the paste — models unchanged (paste the full chat page source)");

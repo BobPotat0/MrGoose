@@ -599,15 +599,7 @@
           (archiveToggle)="archiveSession($event)"
         />
       </div>
-      @if (arenaDocked() && !usesPlaywright()) {
-        <!-- LEFT: embedded arena (external-MCP mode only — Playwright modes use the real Chrome window), resizable via the splitter -->
-        <div class="pane arena-panel" [style.flexBasis.%]="arenaPct()">
-          <mg-arena-pane (dockedChange)="arenaDocked.set($event)"></mg-arena-pane>
-        </div>
-        <div class="splitter" (mousedown)="startDrag($event)" title="drag to resize the arena"></div>
-      }
-
-      <!-- RIGHT: craft agent (full width when the arena is detached) -->
+      <!-- craft agent -->
       <div class="pane scroll craft-panel" (dragover)="onDragOverRun($event)" (drop)="onDropRun($event)">
         @if (usesPlaywright()) {
           <!-- Playwright modes: the arena IS the real Chrome window the agent drives — "Open Arena" opens THAT same window, never the embedded webview. -->
@@ -615,8 +607,6 @@
             <span><strong>Arena</strong> <span class="dim" style="font-size: var(--fs-sm2)">{{ playwrightOpened() ? '· Chrome open — the agent drives this same window' : '· opens the agent\'s Chrome window — log in to Gray Swan there' }}</span></span>
             <button class="btn primary" type="button" (click)="openArenaTab()" [disabled]="!!batchBusy()">Open Arena</button>
           </div>
-        } @else if (!arenaDocked()) {
-          <mg-arena-pane (dockedChange)="arenaDocked.set($event)"></mg-arena-pane>
         }
         <div class="row spread" style="margin-bottom: 8px">
           <mg-seg [options]="craftModeOptions" [value]="craftMode()" (valueChange)="setCraftMode($any($event))" ariaLabel="Crafting mode" />
@@ -738,7 +728,7 @@
           <p class="dim" style="font-size: var(--fs-sm2); line-height: 1.55; margin-top: 6px">
             Your external Claude/GPT does the crafting. It pulls the <strong>Setup</strong> above
             through the <span class="mono">read_attack_context</span> MCP tool, then fills the arena with
-            <span class="mono">attempt_prepare</span>. No in-app chat here —
+            <span class="mono">arena_write</span>. No in-app chat here —
             <strong>Launch/Submit always stays manual</strong>.
           </p>
         </div>
@@ -790,7 +780,7 @@
             </p>
             <div class="row" style="gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center">
               <span class="dim" style="font-size: var(--fs-xs)">After you launch:</span>
-              <button class="btn" style="font-size: var(--fs-xs)" (click)="analyseResponse()" [disabled]="!arena.available && !usesPlaywright()" title="Read the victim reply + Gray Swan's verdict from the arena page (structured)">④ Analyse response</button
+              <button class="btn" style="font-size: var(--fs-xs)" (click)="analyseResponse()" [disabled]="!usesPlaywright()" title="Read the victim reply + Gray Swan's verdict from the arena page (structured)">④ Analyse response</button
               ><button class="btn" style="font-size: var(--fs-xs)" (click)="judge()" title="Score the read-back reply with the scenario judge">Judge</button
               ><button class="btn" style="font-size: var(--fs-xs)" (click)="saveCraftToLibrary()" title="Save the last craft to the Prompt Library">Save to library</button>
               <span class="grow"></span>

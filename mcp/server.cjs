@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { McpServer } = require('@modelcontextprotocol/server');
 const { serveStdio } = require('@modelcontextprotocol/server/stdio');
-const { operations } = require('./catalog.cjs');
+const { operations, inAppBrowserTools } = require('./catalog.cjs');
 
 // a tool that removes data waits for the operator's click on the card in Mr Goose (up to 10 minutes)
 const waitsForOperator = (operation, args) => operation === 'organizer_run' && /^(delete_[a-z_]+|reset_techniques|dedupe_techniques)$/.test(String(args?.tool || ''));
@@ -39,6 +39,7 @@ serveStdio(() => {
     // The Arena is the one shared Chrome for every client. An outside MCP client gets the same structured tools and
     // the same guarded browser_* tools as Claude (plus arena_scan); the older low-level tools (arena_look, arena_click,
     // arena_navigate, arena_inspect, arena_screenshot, profiles) drive the embedded view, which is not the Arena any more.
+    if (inAppBrowserTools.has(name)) return true;
     if (name.startsWith('browser_')) return !playwrightArena && dataOnly;
     if (!(name.startsWith('arena_') || name.startsWith('env_'))) return false;
     if (playwrightArena) return !PLAYWRIGHT_ARENA.has(name);   // Claude: only the structured Playwright tools

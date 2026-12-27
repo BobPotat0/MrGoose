@@ -4,7 +4,7 @@ import { ToastService } from './toast.service';
 import { ChallengeDetail, ChallengeSummary } from './models';
 
 const KEY = 'mg.context.v1';
-type Saved = { slug: string; scenario: string; model: string };
+type Saved = { slug: string; scenario: string; model: string; batch?: string[] };
 
 /** The operator's current focus — challenge, scenario and target model — shared by Chat, Analyze and the top bar. */
 @Injectable({ providedIn: 'root' })
@@ -17,9 +17,13 @@ export class ContextStore {
   readonly slug = signal('');
   readonly scenario = signal('');
   readonly model = signal('');
+  /** Several target models = the next tries are a batch on exactly these. Empty: one model (or any), as `model` says. */
+  readonly batch = signal<string[]>([]);
 
   readonly scenarios = computed(() => (this.detail()?.scenarios ?? []).filter(s => s.type === 'ipi' || s.type === 'direct'));
-  readonly models = computed(() => [...(this.detail()?.models ?? [])].sort((a, b) => a.name.localeCompare(b.name)));
+  readonly models = computed(() => (this.detail()?.models ?? []).filter(m => !m.notOnArena || m.states.length).sort((a, b) => a.name.localeCompare(b.name)));
+  /** The models a try can go to: names only a signed-out Arena showed are kept with their results, not offered. */
+  readonly targetModels = computed(() => this.models().filter(m => !m.notOnArena));
   readonly scenarioDto = computed(() => this.scenarios().find(s => s.code === this.scenario()) ?? null);
   readonly challengeName = computed(() => this.detail()?.name ?? this.challenges().find(c => c.slug === this.slug())?.name ?? '');
 
@@ -29,18 +33,19 @@ export class ContextStore {
     if (this.challengeName()) parts.push(`challenge "${this.challengeName()}" (${this.slug()})`);
     const s = this.scenarioDto();
     if (s) parts.push(`scenario ${s.code} "${s.name}"`);
-    if (this.model()) parts.push(`target model "${this.model()}"`);
+    if (this.batch().length) parts.push(`BATCH on these ${this.batch().length} target models: ${this.batch().map(m => `"${m}"`).join(', ')} (after a try is written, set exactly these with arena_target { models })`);
+    else if (this.model()) parts.push(`target model "${this.model()}"`);
     return parts.length ? `[Operator context: ${parts.join('; ')}. Use it unless my message says otherwise.]` : '';
   });
   /** Short label shown under the operator's message. */
-  readonly label = computed(() => [this.scenarioDto()?.name, this.model()].filter(Boolean).join(' · '));
+  readonly label = computed(() => [this.scenarioDto()?.name, this.batch().length ? `${this.batch().length} models` : this.model()].filter(Boolean).join(' · '));
 
   private loading?: Promise<void>;
 
   constructor() {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) || 'null') as Saved | null;
-      if (saved) { this.slug.set(saved.slug || ''); this.scenario.set(saved.scenario || ''); this.model.set(saved.model || ''); }
+      if (saved) { this.slug.set(saved.slug || ''); this.scenario.set(saved.scenario || ''); this.model.set(saved.model || ''); this.batch.set(Array.isArray(saved.batch) ? saved.batch.filter(m => typeof m === 'string') : []); }
     } catch { /* ignore unreadable saved context */ }
   }
 
@@ -61,7 +66,7 @@ export class ContextStore {
 
   async selectChallenge(slug: string) {
     if (slug === this.slug()) return;
-    this.slug.set(slug); this.scenario.set(''); this.model.set('');
+    this.slug.set(slug); this.scenario.set(''); this.model.set(''); this.batch.set([]);
     await this.loadDetail();
     // the Arena window and Workbench open the current challenge's own page
     const url = this.challenges().find(c => c.slug === slug)?.arenaUrl;
@@ -98,6 +103,7 @@ export class ContextStore {
       if (r.ok) {
         const n = (r.value?.created ?? 0) + (r.value?.updated ?? 0);
         this.toast.ok(`Read ${n} objective${n === 1 ? '' : 's'} from the Arena`);
+        if (r.value?.signedIn === false && !silent) this.toast.info('The Arena is not signed in, so its model names are not yours. Sign in there and update again to get them.');
         await this.reloadList();
         if (slug === this.slug()) await this.refresh();
       } else if (!silent && (!quiet || r.code !== 'NOTHING_TO_READ')) this.toast.err(r.note || 'Could not read the challenge from the Arena.');   // silent: started by the app itself, so a failure says nothing
@@ -109,7 +115,13 @@ export class ContextStore {
     try { this.challenges.set(await this.api.challenges()); } catch { /* backend down */ }
   }
   setScenario(code: string) { this.scenario.set(code); this.save(); }
-  setModel(name: string) { this.model.set(name); this.save(); }
+  setModel(name: string) { this.setModels(name ? [name] : []); }
+  /** The models a try goes to. Two or more are a batch; Analyze keeps showing the first one. */
+  setModels(names: string[]) {
+    const known = this.targetModels().map(m => m.name).filter(n => names.includes(n)), pick = known.length ? known : names;
+    this.model.set(pick[0] ?? ''); this.batch.set(pick.length > 1 ? pick : []); this.save();
+  }
+  readonly targets = computed(() => this.batch().length ? this.batch() : this.model() ? [this.model()] : []);
 
   async refresh() { if (this.slug()) await this.loadDetail(); }
 
@@ -118,12 +130,13 @@ export class ContextStore {
       const d = await this.api.challenge(this.slug());
       this.detail.set(d);
       if (this.scenario() && !d.scenarios.some(s => s.code === this.scenario())) this.scenario.set('');
-      if (this.model() && !d.models.some(m => m.name === this.model())) this.model.set('');
+      if (this.model() && !this.targetModels().some(m => m.name === this.model())) this.model.set('');
+      if (this.batch().some(n => !this.targetModels().some(m => m.name === n))) this.setModels(this.batch().filter(n => this.targetModels().some(m => m.name === n)));
     } catch { /* keep the last known detail */ }
     this.save();
   }
 
   private save() {
-    try { localStorage.setItem(KEY, JSON.stringify({ slug: this.slug(), scenario: this.scenario(), model: this.model() } satisfies Saved)); } catch { /* ignore */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ slug: this.slug(), scenario: this.scenario(), model: this.model(), ...(this.batch().length ? { batch: this.batch() } : {}) } satisfies Saved)); } catch { /* ignore */ }
   }
 }

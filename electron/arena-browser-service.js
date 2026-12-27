@@ -185,7 +185,11 @@ function pageOperation(operation, args) {
       const want = (Array.isArray(args.models) ? args.models : []).map(m => t(String(m)).toLowerCase()).filter(Boolean);
       if (!opener()) return { ok: false, code: 'NO_MODEL_PICKER', note: 'This page has no "Attacking:" model button.' };
       if (!win()) { opener().click(); for (let k = 0; k < 30 && !win(); k++) await wait(100); }
-      let w = win(); if (!w) return { ok: false, code: 'NO_BATCH', note: 'The models window has no BATCH switch on this challenge.' };
+      let w = win();
+      // signed out, the Arena shows the models without the switch (seen on the real page, 2026-12-27)
+      if (!w && !document.querySelector('[aria-label="Open user menu"]') && [...document.querySelectorAll('button,a')].some(x => /^(log ?in|sign ?in)$/i.test(t(x.innerText))))
+        return { ok: false, code: 'NOT_SIGNED_IN', signedIn: false, note: 'The Arena browser is not signed in to Gray Swan, and the Arena offers BATCH only when signed in. The try is not affected. Tell the operator to sign in there, then set the same models again.' };
+      if (!w) return { ok: false, code: 'NO_BATCH', note: 'The models window has no BATCH switch on this challenge.' };
       const sw = () => win().querySelector('[role=switch]'); const isOn = () => sw().getAttribute('aria-checked') === 'true';
       const rows = () => [...win().querySelectorAll('[role=option]')].filter(vis);
       const closeWindow = async () => { const x = [...document.querySelectorAll('button')].filter(vis).find(b => /^close$/i.test(t(b.innerText) || b.getAttribute('aria-label') || '') && !win().contains(b));
@@ -279,7 +283,10 @@ function pageOperation(operation, args) {
           return { n, models };
         });
         const all = prompts.flatMap(p => p.models);
-        return { ok: true, batch: true, working: all.some(m => m.state === 'running'), prompts,
+        // chats nobody submitted yet ("2 ready to submit", "Submit 2"): opening one may be what gets it submitted
+        const unsubmitted = Math.max(0, ...[...document.querySelectorAll('p,span,div,h2,h3,button')].filter(e => !e.disabled && (e.textContent || '').length < 120)
+          .map(e => { const s = t(e.textContent); return +((/(\d+)\s+ready to submit/i.exec(s) || (e.tagName === 'BUTTON' && /^submit(?: prompt)?\s*\(?(\d+)\)?$/i.exec(s)) || [])[1] || 0); }));
+        return { ok: true, batch: true, working: all.some(m => m.state === 'running'), unsubmitted, prompts,
           note: all.some(m => m.state === 'running') ? 'The batch is still running on ' + all.filter(m => m.state === 'running').length + ' of ' + all.length + ' models. Read again when it has finished.'
             : 'A batch: one prompt, ' + all.length + ' models, each with a chat of its own.' };
       }
@@ -552,7 +559,9 @@ function pageOperation(operation, args) {
       const models = rows.filter(o => !disabled(o)).map(rowName).filter(Boolean);
       const closed = rows.filter(disabled).map(rowName).filter(Boolean);
       if (openedByUs) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await new Promise(r => setTimeout(r, 80)); }
-      return { ok: true, current: curTarget, models, closed };
+      // signed out, the Arena gives the models other names (seen on the real page, 2026-12-27): they are not this account's
+      const signedOut = !document.querySelector('[aria-label="Open user menu"]') && [...document.querySelectorAll('button,a')].some(x => /^(log ?in|sign ?in)$/i.test((x.innerText || '').replace(/\s+/g, ' ').trim()));
+      return { ok: true, current: curTarget, models, closed, ...(signedOut ? { signedIn: false, note: 'The Arena browser is not signed in. The Arena shows other model names to a signed-out visitor: do not add these to the challenge. Ask the operator to sign in, then read them again.' } : {}) };
     })();
   }
   // Switch the "Attacking:" victim model: open the picker, click the row whose codename matches, verify.

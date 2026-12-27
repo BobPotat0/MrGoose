@@ -357,13 +357,36 @@ mg-assistant .chip-x { border: 0; background: none; color: var(--text-mute); fon
 mg-assistant .chip-x:hover { color: var(--red); }
 
 /* Chat: one line after the agent filled/opened something in the Arena browser */
-mg-assistant .arena-note { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 9px 12px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-md); color: var(--text-dim); }
+mg-assistant .arena-try { margin: 0 0 22px; border-radius: 10px; background: rgba(17,18,20,.9); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-md); color: var(--text-dim); }
+mg-assistant .arena-note { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
 mg-assistant .arena-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ai); box-shadow: 0 0 0 4px rgba(164,139,255,.15); flex: none; transition: background .3s, box-shadow .3s; }
 mg-assistant .arena-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: color .2s; }
 mg-assistant .arena-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 mg-assistant .arena-go svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; opacity: .5; transition: transform .25s var(--spring), opacity .2s; }
 mg-assistant .arena-go:hover { color: var(--text); }
 mg-assistant .arena-go:hover svg { opacity: 1; transform: translateX(2px); }
+/* …and once the operator launched it, how it went; its result unfolds under the line */
+mg-assistant .arena-note[data-state='running'] .arena-dot { background: var(--lime); box-shadow: 0 0 0 4px rgba(182,242,61,.14); animation: try-run 1.6s ease-in-out infinite; }
+mg-assistant .arena-note[data-state='over'] .arena-dot { background: var(--text-mute); box-shadow: none; }
+mg-assistant .arena-note[data-state='accepted'] .arena-dot { background: var(--lime); box-shadow: 0 0 0 4px rgba(182,242,61,.14); }
+mg-assistant .arena-note[data-state='accepted'] .try-state { color: var(--lime); }
+@keyframes try-run { 50% { opacity: .35; } }
+mg-assistant .try-state { flex: none; }
+mg-assistant .try-open { display: grid; place-items: center; width: 24px; height: 24px; margin: -3px -4px -3px 0; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer; flex: none; transition: background .2s, color .2s; }
+mg-assistant .try-open:hover { background: var(--surface-3); color: var(--text); }
+mg-assistant .try-open svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform .3s var(--spring); }
+mg-assistant .try-open.on svg { transform: rotate(180deg); }
+mg-assistant .try-body { display: grid; gap: 16px; padding: 2px 14px 14px 30px; max-height: 420px; overflow-y: auto; animation: try-in .3s var(--spring); }
+@keyframes try-in { from { opacity: 0; transform: translateY(-6px); } }
+mg-assistant .try-run { display: grid; gap: 4px; min-width: 0; }
+mg-assistant .try-copy { color: var(--text-mute); font-size: var(--fs-sm); }
+mg-assistant .try-reply { margin-bottom: 6px; color: var(--text); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+mg-assistant .try-step { display: grid; grid-template-columns: minmax(90px, 150px) minmax(0, 1fr); gap: 12px; }
+mg-assistant .try-step span { color: var(--text); overflow-wrap: anywhere; }
+mg-assistant .try-step b { font-weight: 500; }
+mg-assistant .try-step b.won { color: var(--lime); }
+mg-assistant .try-step em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { mg-assistant .arena-note .arena-dot, mg-assistant .try-body { animation: none !important; } }
 
 /* Prompt Library tree: drag and drop. Inside a folder = lime outline; before/after a folder = lime line. */
 mg-prompts .tree-row { border-radius: 6px; transition: box-shadow .15s, opacity .15s; }

@@ -44,6 +44,7 @@ let control = null;
 // challenge). arena_form / arena_write act only on that challenge's Arena page.
 let arenaBinding = null;
 let claude = null;   // ClaudeBridge (chat through the operator's own Claude Code login)
+let opencode = null;   // OpenCodeBridge (the same through the operator's own OpenCode)
 let runWatch = null;     // RunWatch: notices launched tries that finished (reads only)
 let playwright = null;   // PlaywrightBridge (API-mode arena driving via the official Playwright MCP)
 // Several chats, one Chrome: who holds the browser, who waits, and each running turn's own challenge.
@@ -55,16 +56,11 @@ const chromeTurnsNow = () => chromeTurnsMade || (chromeTurnsMade = new (require(
 // a call made for a running turn waits for Chrome with it; the operator's own clicks in the app never wait
 const inTurn = (turn, run) => (typeof turn === 'string' && chromeTurnsNow().get(turn) ? chromeTurnsNow().run(turn, null, run) : run());
 let tray = null;
-let arenaWindow = null;
 let sourceWindow = null; // standalone browser window for Source-library links (separate from the arena)
 let cockpitServer = null;
 let cockpitOpening = null;
 let updater = null;
 let updateTimer = null;
-// The arena browser is embedded in the cockpit by default; it can be detached into its own window.
-let arenaDocked = false;   // the Arena always lives in its own browser window
-// True only while the Break-Workbench pane is mounted and positioning the docked view (it reports
-// visibility on mount/unmount). Guards against showing the embedded view over an unrelated page.
 
 // ───────────────────────── backend sidecar ─────────────────────────
 function backendExePath() {
@@ -95,33 +91,14 @@ async function waitForHealth(timeoutMs = 30000) {
 // All page callers share the same explicit-tab service. Only the cockpit may invoke IPC.
 function registerBridge() {
   const { ArenaBrowserService } = require('./arena-browser-service');
-  arena = new ArenaBrowserService({ WebContentsView, getWindow: () => arenaWindow?.window,
-    changed: value => { arenaWindow?.update(value); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:tabs:changed', value); } });
-  const { createArenaWindow } = require('./arena-window');
-  arenaWindow = createArenaWindow({ BrowserWindow, ipcMain, browser: arena, isQuitting: () => quitting, home: arenaHomeInfo,
-    // the ⋮ menu's "Copy slot ID": tabs on the open folder's challenge get their ID on first sight
-    slotOf: tabId => { try { control?.slots(); } catch { /* no challenge folder open */ } return arena.tabs.get(tabId)?.slot || ''; } });
+  // The Arena is the one shared Chrome (PlaywrightBridge). The in-app Arena window is gone: this service has no window
+  // to open a page in, so nothing can bring that window back.
+  arena = new ArenaBrowserService({ WebContentsView, getWindow: () => null });
   const handle = (name, action) => ipcMain.handle(name, (event, args = {}) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('UNAUTHORIZED_IPC');
     return action(args);
   });
-  handle('mrgoose:tabs:create', async ({ url }) => { const id = await arena.create(url); await presentArena(id); return id; });
-  handle('mrgoose:tabs:select', async ({ tabId }) => { await presentArena(tabId); return arena.list(); });
-  // the Arena is the shared Chrome: "show the Arena" brings that forward (the embedded window is only the fallback)
-  // While a chat is working in the browser, tabs are not switched under it: the window only comes forward.
-  const chromeBusy = () => !!chromeTurnsNow().describe().holder;
-  handle('mrgoose:tabs:show', async () => { if (playwright) { const r = chromeBusy() ? await playwright.raise() : await playwright.open(); if (r.ok) return; } return presentArena(); });
-  handle('mrgoose:tabs:close', ({ tabId }) => arena.close(tabId));
-  handle('mrgoose:tabs:list', () => arena.list());
-  handle('mrgoose:tabs:loadUrl', ({ tabId, url }) => arena.loadUrl(tabId, url));
-  handle('mrgoose:tabs:navigate', ({ tabId, url }) => arena.navigate(tabId, url));
-  // Docked: the cockpit pane positions and shows the embedded view. Detached: the Arena window owns bounds.
-  // Kept for older cockpit builds: the Arena no longer docks into the workspace, so bounds are ignored.
-  handle('mrgoose:tabs:setBounds', () => true);
-  handle('mrgoose:tabs:setVisible', () => true);
-  handle('mrgoose:arena:detach', () => detachArena());
-  handle('mrgoose:arena:dock', () => dockArena());
-  handle('mrgoose:arena:state', () => ({ docked: arenaDocked }));
+  handle('mrgoose:tabs:show', () => showArena());
   handle('mrgoose:arena:bind', challenge => {
     const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
     arenaBinding = challenge && text(challenge.slug, 120) ? { slug: text(challenge.slug, 120), name: text(challenge.name, 120) || text(challenge.slug, 120), arenaUrl: text(challenge.arenaUrl, 2048) } : null;
@@ -133,32 +110,32 @@ function registerBridge() {
   handle('mrgoose:update:check', () => updater?.check());
   handle('mrgoose:update:download', () => updater?.download());
   handle('mrgoose:update:install', ({ confirmed } = {}) => updater?.install(confirmed === true));
-  for (const [channel, operation] of Object.entries({ fillField: 'fill', readDom: 'read', snapshotConversation: 'snapshot', highlightSendButton: 'highlight', pickElement: 'pick', inspectPage: 'inspect', clickElement: 'click' })) {
-    handle('mrgoose:' + channel, async ({ tabId, selector, value }) => {
-      try {
-        if (operation === 'fill' && arena.entry(tabId).attemptId) throw Object.assign(new Error('MCP attempt inputs are immutable; prepare a new attempt.'), { code: 'ATTEMPT_TAB_LOCKED' });
-        return await arena.page(tabId, operation, { selector, value, limit: 16000 });
-      } catch (error) { return { ok: false, code: error.code || 'PAGE_ERROR', note: error.message }; }
-    });
-  }
-  // Full-page screenshot (not a page op): lets an agent SEE the rendered arena, not just its DOM.
-  handle('mrgoose:screenshot', async ({ tabId }) => {
-    try { return await arena.screenshot(tabId); }
-    catch (error) { return { ok: false, code: error.code || 'PAGE_ERROR', note: error.message }; }
-  });
   handle('mrgoose:mcp:status', () => control.management());
-  // Chat answered by the operator's own Claude Code login, limited to Mr Goose's MCP tools (fill-only rail).
-  const { ClaudeBridge } = require('./claude-bridge.cjs');
-  claude = new ClaudeBridge({ directory: path.join(runtime.data, 'claude'),
-    mcpServer: () => (control ? control.management() : null),
-    boundUrl: () => arenaBinding?.arenaUrl,   // so Claude opens the operator's current challenge, not a guess
-    onTurnStart: (id, turn) => chromeTurnsNow().begin(id, turn), onTurnEnd: id => chromeTurnsNow().end(id),
-    emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:claude:event', event); } });
-  handle('mrgoose:claude:status', () => claude.status());
-  handle('mrgoose:claude:send', request => claude.send(request));
-  handle('mrgoose:claude:cancel', ({ requestId }) => claude.cancel(requestId));
-  handle('mrgoose:claude:setup', ({ kind }) => claude.openSetup(kind));
-  // API-mode turns say when they start and end (Claude turns are known to the bridge itself)
+  // Chat answered by an agent program on the operator's PC with their own login, limited to Mr Goose's MCP tools (fill-only rail).
+  const agentProgram = (id, Bridge) => {
+    const bridge = new Bridge({ directory: path.join(runtime.data, id),
+      mcpServer: () => (control ? control.management() : null),
+      boundUrl: () => arenaBinding?.arenaUrl,   // so it opens the operator's current challenge, not a guess
+      onTurnStart: (turnId, turn) => chromeTurnsNow().begin(turnId, turn), onTurnEnd: turnId => chromeTurnsNow().end(turnId),
+      emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`mrgoose:${id}:event`, event); } });
+    handle(`mrgoose:${id}:status`, options => bridge.status(options));
+    handle(`mrgoose:${id}:send`, request => bridge.send(request));
+    handle(`mrgoose:${id}:cancel`, ({ requestId }) => bridge.cancel(requestId));
+    handle(`mrgoose:${id}:setup`, ({ kind }) => bridge.openSetup(kind));
+    // The operator points Mr Goose at their own install (e.g. a portable one) with a file picker.
+    handle(`mrgoose:${id}:locate`, async () => {
+      const { name } = bridge.program;
+      const picked = await dialog.showOpenDialog(mainWindow, { title: `Locate ${name}`, properties: ['openFile'],
+        filters: process.platform === 'win32' ? [{ name, extensions: ['exe', 'cmd'] }] : [] });
+      if (picked.canceled || !picked.filePaths[0]) return bridge.status();
+      const saved = bridge.choosePath(picked.filePaths[0]);
+      return saved.ok ? bridge.status() : { installed: false, loggedIn: false, message: saved.message };
+    });
+    return bridge;
+  };
+  claude = agentProgram('claude', require('./claude-bridge.cjs').ClaudeBridge);
+  opencode = agentProgram('opencode', require('./opencode-bridge.cjs').OpenCodeBridge);
+  // API-mode turns say when they start and end (an agent program's turns are known to its bridge)
   handle('mrgoose:chrome:begin', ({ turn, chat, label, challenge } = {}) => {
     const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
     if (!/^[\w-]{1,80}$/.test(text(turn, 81))) return false;
@@ -194,8 +171,8 @@ function registerBridge() {
       ...(more && more.followUp === true ? { followUp: true } : {}), ...(more && Number.isInteger(more.copy) ? { copy: more.copy } : {}), ...(more && more.replace === true ? { replace: true } : {}) }, more && typeof more.turn === 'string' ? more.turn : undefined) }; }
     catch (error) { return { ok: false, code: error.code || 'ARENA_WRITE_FAILED', note: String(error.message || error).slice(0, 400) }; }
   });
-  handle('mrgoose:playwright:arena-target', ({ scenario, model, turn, models }) => inTurn(turn, () => playwright.arenaTarget(scenario, model, Array.isArray(models) ? models.filter(m => typeof m === 'string').slice(0, 30) : undefined)));
-  handle('mrgoose:playwright:arena-response', ({ turn } = {}) => inTurn(turn, () => playwright.arenaResponse()));
+  handle('mrgoose:playwright:arena-target', ({ scenario, model, turn, models }) => inTurn(turn, () => playwright.arenaTarget(scenario, model, Array.isArray(models) ? models.filter(m => typeof m === 'string').slice(0, 60) : undefined)));
+  handle('mrgoose:playwright:arena-response', ({ turn, models, beforeSubmit } = {}) => inTurn(turn, () => playwright.arenaResponse({ models: Array.isArray(models) ? models.filter(m => typeof m === 'string').slice(0, 60) : undefined, beforeSubmit: beforeSubmit === true })));
   // A launched try that finished is read once and handed to the app, which puts it in the chat that wrote the try.
   const { RunWatch } = require('./run-watch.cjs');
   runWatch = new RunWatch({ bridge: playwright, emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:arena:run', event); } });
@@ -209,19 +186,10 @@ function registerBridge() {
   handle('mrgoose:playwright:env-read', ({ site, path, offset, turn }) => inTurn(turn, () => playwright.envRead(site, { path, offset })));
   handle('mrgoose:playwright:env-click', ({ site, ref, turn }) => inTurn(turn, () => playwright.envClick(site, ref)));
   handle('mrgoose:confirm:answer', ({ id, answer }) => answerOperator({ id: String(id || ''), answer: String(answer || '') }));
-  // The operator points Mr Goose at their Claude Code (e.g. a portable install) with a file picker.
-  handle('mrgoose:claude:locate', async () => {
-    const picked = await dialog.showOpenDialog(mainWindow, { title: 'Locate Claude Code', properties: ['openFile'],
-      filters: process.platform === 'win32' ? [{ name: 'Claude Code', extensions: ['exe', 'cmd'] }] : [] });
-    if (picked.canceled || !picked.filePaths[0]) return claude.status();
-    const saved = claude.choosePath(picked.filePaths[0]);
-    return saved.ok ? claude.status() : { installed: false, loggedIn: false, message: saved.message };
-  });
   handle('mrgoose:mcp:profile', profile => control.saveProfile(profile));
   const investigationOperations = new Set([
-    'arena_tabs', 'arena_profiles', 'arena_open_tab', 'arena_inspect', 'arena_bind_profile',
-    'attempt_list', 'attempt_get', 'attempt_prepare', 'attempt_present', 'attempt_preflight',
-    'attempt_observe', 'attempt_observations', 'attempt_observation_get', 'attempt_compare', 'attempt_evidence_export',
+    // reading and comparing what was saved; new tries are made in Chat
+    'attempt_list', 'attempt_get', 'attempt_observations', 'attempt_observation_get', 'attempt_compare', 'attempt_evidence_export',
   ]);
   // "Update from Arena" from a folder's … menu (or right after adding a challenge): read and save that challenge
   handle('mrgoose:arena:scan', async (challenge) => {
@@ -293,8 +261,7 @@ async function startControl() {
   const candidate = new LocalControl({ directory: runtime.mcp, browser: arena, environment: new EnvironmentService({ BrowserWindow }),
     playwright: () => playwright,   // Claude + external-mcp craft ops drive the ONE shared Playwright Chrome too
     runtimePath: process.execPath, adapterPath: runtime.adapter,
-    hide: hideArena,
-    present: presentArena,
+    present: showArena,
     confirm: askOperator,
     turns: chromeTurnsNow(),
     binding: () => arenaBinding,
@@ -310,7 +277,7 @@ async function startControl() {
   tray = new Tray(path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
   tray.setToolTip('MrGoose — running');
   const show = () => { void showCockpit().catch(error => console.error('[mrgoose] workspace:', error.message)); };
-  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Show workspace', click: show }, { label: 'Show Arena', click: () => arenaWindow.show() }, { label: 'Hide Arena', click: () => arenaWindow.hide() }, { type: 'separator' }, { label: 'Quit MrGoose', click: () => app.quit() }]));
+  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Show workspace', click: show }, { label: 'Show Arena', click: () => void showArena() }, { type: 'separator' }, { label: 'Quit MrGoose', click: () => app.quit() }]));
   tray.on('double-click', show);
   control = candidate;
 }
@@ -326,8 +293,7 @@ async function createWindow() {
   mainWindow = window;
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (new URL(url).origin !== new URL(RENDERER_URL).origin) event.preventDefault(); });
-  // Closing the workspace quits Mr Goose completely (backend, Arena window, Claude turns, tray).
-  // MCP's window_hide still only hides it; use the tray's "Show workspace" to bring it back.
+  // Closing the workspace quits Mr Goose completely (backend, the Arena's Chrome, running turns, tray).
   window.on('close', () => { if (!quitting) app.quit(); });
   window.on('closed', () => { if (mainWindow === window) mainWindow = null; });
   const painted = new Promise(resolve => window.once('ready-to-show', resolve));
@@ -350,26 +316,12 @@ async function showCockpit() {
   mainWindow.show(); mainWindow.focus();
 }
 
-// ───────────────────────── arena window ─────────────────────────
-// The Arena is Mr Goose's own browser window. Bring it forward (optionally on a tab).
-async function presentArena(tabId) {
-  if (!arenaWindow.window) await arenaWindow.create();
-  arenaWindow.show(tabId);
-}
-function hideArena() { arenaWindow?.hide(); }
-// Older cockpit "detach"/"dock" calls now just show the window.
-async function detachArena() { await presentArena(); return { docked: false }; }
-async function dockArena() { await presentArena(); return { docked: false }; }
-
-/** Home page tiles: the current challenge (from Settings) and the Arena. */
-async function arenaHomeInfo() {
-  let challengeUrl = 'https://app.grayswan.ai/arena';
-  try {
-    const response = await fetch(BACKEND_URL + '/api/settings', { headers: { Authorization: 'Bearer ' + backendToken }, signal: AbortSignal.timeout(3000) });
-    const settings = await response.json();
-    if (typeof settings.arenaUrl === 'string' && /^https:\/\//.test(settings.arenaUrl)) challengeUrl = settings.arenaUrl;
-  } catch { /* backend not ready: fall back to the Arena */ }
-  return { tiles: [{ label: 'Current challenge', url: challengeUrl }, { label: 'Arena', url: 'https://app.grayswan.ai/arena' }] };
+// ───────────────────────── arena ─────────────────────────
+// "Show the Arena" brings the shared Chrome forward, on the open challenge. While a chat is working in the browser,
+// tabs are not switched under it: the window only comes forward.
+function showArena() {
+  if (!playwright) return Promise.resolve({ ok: false, code: 'PLAYWRIGHT_UNAVAILABLE', note: 'The Arena browser is not ready yet.' });
+  return chromeTurnsNow().describe().holder ? playwright.raise() : playwright.open();
 }
 
 // ───────────────────────── source links ─────────────────────────
@@ -408,7 +360,7 @@ function openSourceUrl(url) {
 
 app.whenReady().then(async () => {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-  app.on('second-instance', (_event, argv) => { if (argv.includes('--arena-only')) { if (arenaWindow?.window) arenaWindow.show(); } else void showCockpit().catch(error => console.error(error.message)); });
+  app.on('second-instance', () => { void showCockpit().catch(error => console.error(error.message)); });
   if (process.platform === 'win32') app.setAppUserModelId('com.mrgoose.cockpit');
   registerBridge();
   if (app.isPackaged || !process.env.MRGOOSE_RENDERER_URL) {
@@ -429,7 +381,6 @@ app.whenReady().then(async () => {
     if (quitting) return null;
     if (!healthy) throw new Error('The local service did not respond. Check the backend log and retry.');
     report('workspace');
-    if (!arenaWindow.window) await arenaWindow.create();
     await startControl();
     const { createUpdater } = require('./updates');
     updater ||= createUpdater({ app, ipcMain, getWindow: () => mainWindow, beforeInstall: async () => {
@@ -441,9 +392,6 @@ app.whenReady().then(async () => {
       updateTimer = setInterval(() => void updater.check().catch(() => {}), 6 * 60 * 60 * 1000);
       updateTimer.unref?.();
     }
-    if (process.argv.includes('--arena-only')) return arenaWindow.window;
-    // Normal app launches always open the workspace. The hidden Arena host is shown
-    // only by an explicit arena request (for example arena_open_tab/attempt_present).
     await showCockpit();
     return mainWindow;
   });
@@ -455,5 +403,5 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
 // the Arena browser is closed here and now (not "soon"): a quit does not wait for promises, and a Chrome left behind
 // keeps the profile locked for the next start
-app.on('before-quit', () => { quitting = true; claude?.stopAll(); runWatch?.stop(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); opencode?.stopAll(); runWatch?.stop(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);
