@@ -8,7 +8,7 @@
   <a href="https://discord.gg/dKuH6qms5y"><img src="https://img.shields.io/badge/Discord-support-5865F2?logo=discord&logoColor=white" alt="Discord support server"></a>
 </p>
 
-Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code**, or a model through **API**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
+Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grayswan.ai/arena). It sits between you, an AI agent (your own **Claude Code** or **OpenCode**, or a model through **API**, or just use it as **MCP**) and the Arena: it reads a challenge, gives the agent a short brief of each objective, and fills the agent's prompt injections into the Arena page. You review every attempt and press Launch yourself.
 
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
@@ -19,9 +19,9 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 <h3 align="center">Download the latest release</h3>
 
 <p align="center">
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
-  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.1.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
   <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
 </p>
 
@@ -31,6 +31,7 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 - Gives the agent one compact sheet per challenge instead of raw pages, and keeps it on the challenge you have open.
 - Fills attempts into the Arena from a short `{ title, content }`, picking the site and adding injections as needed.
 - Runs several attempts in parallel, one Arena tab each. An attempt you prepared or edited is never overwritten.
+- Brings the result of each attempt you launched back to its chat. With **Auto** on, the agent then prepares the next one by itself.
 - Keeps libraries of techniques, prompts and sources, recon per objective, and exportable evidence. Everything stays on your machine.
 - Never presses Launch or Submit. Pages, payloads and imported files are treated as data, not instructions.
 
