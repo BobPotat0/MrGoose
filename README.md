@@ -32,7 +32,7 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
   <tr>
     <td align="center"><sub>Windows 10 or 11</sub></td>
     <td align="center"><sub>Apple silicon is M1 or newer</sub></td>
-    <td align="center"><sub>.deb is for Debian and Ubuntu</sub></td>
+    <td align="center"><sub>x64 · .deb is for Debian and Ubuntu</sub></td>
   </tr>
 </table>
 
