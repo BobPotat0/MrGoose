@@ -1,0 +1,13 @@
+{
+  "name": "Mr Goose Remote",
+  "short_name": "Mr Goose",
+  "description": "Private-LAN remote control for Mr Goose (phone browser).",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0b",
+  "theme_color": "#0a0a0b",
+  "icons": [
+    { "src": "/icon.png", "sizes": "any", "type": "image/png", "purpose": "any" }
+  ]
+}

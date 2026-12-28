@@ -452,7 +452,9 @@ class PlaywrightBridge {
         // Speed: by default the server waits 500 ms after every call and attaches a full snapshot of the page to every
         // answer. Mr Goose makes many small calls per step and reads the page itself, so both are switched down; an agent
         // that wants a snapshot still asks for one (browser_snapshot).
-        '--snapshot-mode', 'none', '--timeout-settle', '100',
+        // vision: adds the coordinate mouse tools (browser_mouse_click_xy / _move_xy) the phone mirror uses. The launch
+        // guard filters the tool list agents can see (ALLOWED) and refuses the mouse tools for them, so this stays agent-safe.
+        '--snapshot-mode', 'none', '--timeout-settle', '100', '--caps', 'vision',
         '--output-dir', path.join(path.dirname(this.profile), 'playwright-output'),   // snapshots and logs go to Mr Goose's data folder, not the folder the app was started from
         ...this.extraArgs],
         // started with the app's own executable (installed app): it must run as plain Node, not open a second app window
@@ -539,6 +541,22 @@ class PlaywrightBridge {
       // a dropped connection leaves a dead client: drop it so the next call reconnects to the shared server
       this.client = null; this.started = false;
       return { ok: false, text: '', code: 'PLAYWRIGHT_UNAVAILABLE', note: String(error && error.message || error).slice(0, 300) };
+    }
+  }
+
+  /**
+   * Unchecked call for Mr Goose's OWN machinery only (the phone Chrome mirror): no start-page navigation
+   * and no connection/started-state reset on failure — the mirror must never make the shared Chrome
+   * navigate or reconnect, or the browser visibly churns on the desktop.
+   */
+  async callDirect(name, args) {
+    try {
+      const client = await this.ensure();
+      const res = await client.callTool({ name, arguments: args && typeof args === 'object' ? args : {} });
+      const text = (res.content || []).map(c => (c && c.type === 'text' ? c.text : '')).join('\n');
+      return { ok: !res.isError, text };
+    } catch (error) {
+      return { ok: false, text: '', note: String(error && error.message || error).slice(0, 300) };
     }
   }
 

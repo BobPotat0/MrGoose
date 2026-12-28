@@ -4,6 +4,8 @@ import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
 import { ModelSettingsComponent } from '../model-settings.component';
 import { OnboardingStore } from '../welcome.component';
+import { ConfirmService } from '../ui/dialog.component';
+import { RemoteControlService } from '../remote-control.service';
 import { KeyInfo, DesktopUpdate, DecisionConfigDto, ModelInfo, DecisionParamDto, DecisionParamsStateDto, DecisionParamsPreviewDto } from '../models';
 
 function cloneParams(list: DecisionParamDto[] | undefined | null): DecisionParamDto[] {
@@ -217,6 +219,75 @@ import { ChipComponent } from '../ui/chip.component';
         }
       </div>
 
+      <!-- Remote control: private-LAN phone mirror. No cloud, no tunnels; Launch/Submit stay a human tap. -->
+      <div class="card">
+        <span class="label-mono">Remote control · phone browser (private Wi‑Fi)</span>
+        <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">Mirror the Arena and your chats on your phone, send prompts from it, and see captured victim replies with the decision loop. The phone touches the real tab — Launch and Submit are always <strong>your</strong> tap. Private LAN only: local address, no cloud, no port forwarding.</p>
+        @if (remote.status(); as rs) {
+          <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
+            <button class="btn primary" type="button" (click)="enableRemote()" [disabled]="rs.enabled || remoteBusy() === 'enable'">{{ remoteBusy() === 'enable' ? 'Enabling…' : 'Enable' }}</button>
+            <button class="btn" type="button" (click)="disableRemote()" [disabled]="!rs.enabled || remoteBusy() === 'disable'">{{ remoteBusy() === 'disable' ? 'Disabling…' : 'Disable' }}</button>
+            @if (rs.active) { <span class="badge" [class.lime]="true" style="background:rgba(182,242,61,.14);color:var(--lime)">serving · {{ rs.secure ? 'https' : 'http' }}</span> }
+          </div>
+          @if (rs.enabled && rs.active) {
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center">
+              <span class="muted" style="font-size:var(--fs-xs)">Open on the phone (same Wi‑Fi):</span>
+              @for (u of rs.urls; track u) {
+                <button class="btn" type="button" style="min-height:26px;padding:2px 9px;font-family:var(--mono);font-size:11px" (click)="copy(u, 'address copied')">{{ u }}</button>
+              }
+            </div>
+            @if (rs.warning) { <p class="muted" style="font-size:var(--fs-xs);color:var(--amber);margin-top:6px">{{ rs.warning }}</p> }
+            @if (rs.pairing; as p) {
+              <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
+                <span class="mono" style="font-size:22px;letter-spacing:5px;background:var(--surface-2);padding:6px 12px;border-radius:10px;border:1px solid var(--border-strong)">{{ p.code }}</span>
+                <span class="muted small">type this on the phone · valid until {{ fmtRemoteTime(p.expiresAt) }}</span>
+                <button class="btn ghost" type="button" (click)="cancelRemotePairing()">Cancel</button>
+              </div>
+            } @else {
+              <div class="row" style="gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
+                <button class="btn" type="button" (click)="beginRemotePairing()" [disabled]="remoteBusy() === 'pair'">{{ remoteBusy() === 'pair' ? 'Starting…' : 'Pair a phone' }}</button>
+                <span class="muted small">one-time code + Allow on the desktop; then the phone keeps a private session cookie</span>
+              </div>
+            }
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:12px;align-items:center">
+              <label class="row" style="gap:6px;font-size:var(--fs-sm);align-items:center">Trusted Wi‑Fi (auto-off anywhere else)
+                <input class="input mono" style="max-width:230px" [(ngModel)]="remoteSsid" placeholder="{{ rs.currentSsid || 'current network' }}" aria-label="Trusted Wi-Fi name" />
+                <button class="btn" type="button" (click)="saveRemoteSsid()" [disabled]="remoteBusy() === 'ssid'">Save</button>
+              </label>
+              @if (rs.currentSsid) { <span class="muted small">now on “{{ rs.currentSsid }}”</span> }
+            </div>
+            @if (rs.trustedSsid && rs.currentSsid && rs.trustedSsid !== rs.currentSsid) {
+              <p class="muted" style="font-size:var(--fs-xs);color:var(--amber);margin-top:6px">Not on the trusted network — the server is paused until you are.</p>
+            }
+            @if (rs.view.active) {
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:12px;align-items:center">
+                <span class="badge" style="background:rgba(182,242,61,.14);color:var(--lime)">phone mirror live{{ rs.view.device ? ' · ' + rs.view.device : '' }}</span>
+                <button class="btn" type="button" (click)="remotePauseView()">{{ rs.view.paused ? 'Resume mirror' : 'Pause mirror' }}</button>
+                <button class="btn" type="button" (click)="remoteStopView()">Stop mirror</button>
+              </div>
+            }
+            @if (rs.devices.length) {
+              <div class="list" style="margin-top:12px;gap:6px">
+                @for (d of rs.devices; track d.id) {
+                  <div class="row spread" style="gap:8px;align-items:center">
+                    <span class="grow"><strong style="font-size:var(--fs-sm)">{{ d.name }}</strong><span class="muted small" style="margin-left:8px">paired {{ fmtRemoteTime(d.createdAt) }}</span></span>
+                    <button class="btn danger" type="button" style="min-height:26px;padding:2px 9px;font-size:11px" (click)="revokeRemoteDevice(d)">Revoke</button>
+                  </div>
+                }
+              </div>
+              <div class="row" style="margin-top:8px"><button class="btn danger ghost" type="button" (click)="revokeAllRemote()">Revoke all devices</button></div>
+            }
+            <div class="row" style="margin-top:12px"><button class="btn danger" type="button" (click)="killRemote()">Kill switch — disable and forget every device</button></div>
+          } @else if (rs.enabled) {
+            <p class="muted" style="font-size:var(--fs-sm);margin-top:8px">{{ rs.suspended ? 'The computer is asleep — the server resumes automatically.' : rs.trustedSsid && rs.currentSsid && rs.trustedSsid !== rs.currentSsid ? 'Not on the trusted Wi‑Fi network — the server is paused.' : 'Server starting…' }}</p>
+          } @else {
+            <p class="muted" style="font-size:var(--fs-sm);margin-top:8px">Off. Enable to serve a private-LAN page your phone opens once — then pair with the 6-digit code and the desktop Allow click.</p>
+          }
+        } @else {
+          <p class="muted" style="font-size:var(--fs-sm);margin-top:8px">Not available in the browser preview — this needs the desktop app.</p>
+        }
+      </div>
+
       <div class="card">
         <span class="label-mono">Welcome</span>
         <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">The first-run tour: agent, first challenge and the one rule.</p>
@@ -246,6 +317,10 @@ export class SettingsPage {
   private api = inject(ApiService);
   private toast = inject(ToastService);
   private onboarding = inject(OnboardingStore);
+  private confirm = inject(ConfirmService);
+  readonly remote = inject(RemoteControlService);
+  readonly remoteBusy = signal('');
+  remoteSsid = '';
   showWelcome() { this.onboarding.replay(); }
   readonly keys = signal<KeyInfo[]>([]);
   readonly mcpAvailable = !!window.mrgoose?.mcp;
@@ -491,6 +566,79 @@ export class SettingsPage {
     this.mcpSetupPrompt.set(`Please register this local MCP server in my MCP configuration so you can use its tools. It is "MrGoose", a local Gray Swan red-team cockpit — it exposes read-only library tools, read_attack_context (the crafting context for a model × scenario), and organizer read/write tools, plus a fill-only Arena flow. It NEVER submits to the Arena; I launch every attempt manually. The MrGoose desktop app must be running.\n\n${config}`);
   }
   async copy(text: string, label = 'copied') { try { await navigator.clipboard.writeText(text); this.toast.ok(label); } catch { this.toast.err('copy failed'); } }
+
+  // ── remote control (private-LAN phone mirror) ──
+  fmtRemoteTime(ts: string | number): string {
+    const d = new Date(ts); if (Number.isNaN(d.getTime())) return '';
+    return `${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${d.toLocaleDateString([], { day: '2-digit', month: 'short' })}`;
+  }
+  private async refreshRemote() {
+    try { const s = await window.mrgoose?.remote?.status(); if (s) this.remote.status.set(s); } catch { /* bridge gone */ }
+  }
+  async enableRemote() {
+    this.remoteBusy.set('enable');
+    try {
+      const r = await window.mrgoose?.remote?.enable();
+      if (r?.status) this.remote.status.set(r.status);
+      if (r && r.ok === false) this.toast.err(r.message || 'could not enable');
+      else this.toast.ok('remote control on — open one of the addresses on your phone');
+    } catch { this.toast.err('could not enable remote control'); }
+    this.remoteBusy.set('');
+  }
+  async disableRemote() {
+    this.remoteBusy.set('disable');
+    try { await window.mrgoose?.remote?.disable(); await this.refreshRemote(); this.toast.ok('remote control off'); }
+    catch { this.toast.err('could not disable remote control'); }
+    this.remoteBusy.set('');
+  }
+  async beginRemotePairing() {
+    this.remoteBusy.set('pair');
+    try {
+      const r = await window.mrgoose?.remote?.beginPairing();
+      if (r && r.ok) { await this.refreshRemote(); this.toast.ok('code ready — type it on the phone'); }
+      else if (r && r.ok === false) this.toast.err(r.message || 'pairing not available');
+    } catch { this.toast.err('could not start pairing'); }
+    this.remoteBusy.set('');
+  }
+  async cancelRemotePairing() { try { await window.mrgoose?.remote?.cancelPairing(); await this.refreshRemote(); } catch { /* ignore */ } }
+  async saveRemoteSsid() {
+    this.remoteBusy.set('ssid');
+    try {
+      const r = await window.mrgoose?.remote?.setTrustedSsid(this.remoteSsid.trim());
+      if (r?.status) { this.remote.status.set(r.status); if (!this.remoteSsid) this.remoteSsid = r.status.trustedSsid; }
+      this.toast.ok('trusted Wi‑Fi saved');
+    } catch { this.toast.err('could not save trusted Wi‑Fi'); }
+    this.remoteBusy.set('');
+  }
+  async revokeRemoteDevice(d: { id: string; name: string }) {
+    try {
+      const r = await window.mrgoose?.remote?.revoke(d.id);
+      if (r?.status) this.remote.status.set(r.status);
+      this.toast.ok(`“${d.name}” revoked`);
+    } catch { this.toast.err('could not revoke device'); }
+  }
+  async revokeAllRemote() {
+    if (!await this.confirm.ask({ title: 'Revoke all phones', message: 'Disconnect every paired phone from remote control?', confirmText: 'Revoke all', danger: true })) return;
+    try {
+      const r = await window.mrgoose?.remote?.revokeAll();
+      if (r?.status) this.remote.status.set(r.status);
+      this.toast.ok('all phones disconnected');
+    } catch { this.toast.err('could not revoke devices'); }
+  }
+  async killRemote() {
+    if (!await this.confirm.ask({ title: 'Kill switch', message: 'Turn remote control off and forget every paired phone?', detail: 'You will have to pair phones again to reconnect.', confirmText: 'Kill switch', danger: true })) return;
+    try {
+      const r = await window.mrgoose?.remote?.kill();
+      if (r?.status) this.remote.status.set(r.status);
+      this.remoteSsid = '';
+      this.toast.ok('kill switch — remote control off, devices forgotten');
+    } catch { this.toast.err('kill switch failed'); }
+  }
+  async remotePauseView() {
+    const paused = this.remote.status()?.view?.paused === true;
+    try { await window.mrgoose?.remote?.setViewPaused(!paused); await this.refreshRemote(); } catch { /* ignore */ }
+  }
+  async remoteStopView() { try { await window.mrgoose?.remote?.stopView(); await this.refreshRemote(); } catch { /* ignore */ } }
 
   async addKey() { if (!this.newKeyValue.trim()) return; await this.api.addKey(this.newKeyName.trim() || 'key', this.newKeyValue.trim(), this.newKeyBaseUrl.trim() || undefined); this.newKeyName = ''; this.newKeyValue = ''; this.newKeyBaseUrl = ''; this.keys.set(await this.api.keys()); this.toast.ok('key added (encrypted)'); }
   async activate(k: KeyInfo) { await this.api.activateKey(k.id); this.keys.set(await this.api.keys()); this.toast.ok(`active key → ${k.name}`); }

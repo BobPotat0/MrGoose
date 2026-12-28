@@ -40,6 +40,16 @@
         <span>Arena</span>
       </button>
     }
+    @if (remote.status()?.view; as vs) {
+      @if (vs.active) {
+        <span class="remote-view-chip" title="A phone is controlling the Arena mirror">
+          <i class="rv-dot"></i>
+          <span>Phone mirror{{ vs.device ? ' · ' + vs.device : '' }}{{ vs.paused ? ' · paused' : '' }}</span>
+          <button type="button" (click)="setViewPaused(!vs.paused)" [attr.aria-pressed]="vs.paused">{{ vs.paused ? 'Resume' : 'Pause' }}</button>
+          <button type="button" (click)="stopView()">Stop</button>
+        </span>
+      }
+    }
     <!-- Libraries moved out of the Advanced subnav to a top-right menu, always reachable -->
     <div style="position: relative">
       <button class="icon-btn" type="button" [class.active]="libOpen()" (click)="libOpen.set(!libOpen())" aria-haspopup="true" [attr.aria-expanded]="libOpen()" title="Libraries">

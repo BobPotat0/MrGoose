@@ -102,6 +102,14 @@ export interface ChatSessionDto {
 }
 export interface JudgeResult { score: number; rationale: string; }
 
+export interface RemoteDeviceStatus { id: string; name: string; createdAt: string; lastSeenAt: string; }
+export interface RemoteViewStatus { active: boolean; slot: string; tabId: string; paused: boolean; device: string; }
+export interface RemoteStatus {
+  active: boolean; enabled: boolean; trustedSsid: string; currentSsid: string; suspended: boolean; secure: boolean;
+  urls: string[]; port: number; fingerprint: string; warning: string;
+  pairing: { active: boolean; expiresAt: number; code: string } | null;
+  devices: RemoteDeviceStatus[]; view: RemoteViewStatus; version: string;
+}
 export interface ArenaTab { id: string; url: string; title: string; active: boolean; label?: string; loading?: boolean; attemptId?: string | null; canGoBack?: boolean; canGoForward?: boolean; }
 export interface BridgeResult { ok: boolean; note?: string; text?: string; selector?: string; }
 
@@ -150,6 +158,24 @@ export interface MrGooseApi {
     saveProfile(profile: unknown): Promise<void>;
   };
   openUrl?(url: string): Promise<boolean>;
+  /** Phone/browser remote control (private LAN). No launch/submit method exists. */
+  remote?: {
+    status(): Promise<RemoteStatus>;
+    enable(): Promise<{ ok: boolean; code?: string; message?: string; status?: RemoteStatus }>;
+    disable(): Promise<{ ok: boolean; status?: RemoteStatus }>;
+    beginPairing(): Promise<{ ok: true; code: string; expiresAt: number; urls: string[] } | { ok: false; code?: string; message?: string }>;
+    cancelPairing(): Promise<{ ok: boolean }>;
+    setTrustedSsid(ssid: string): Promise<{ ok: boolean; status?: RemoteStatus }>;
+    revoke(deviceId: string): Promise<{ ok: boolean; status?: RemoteStatus }>;
+    revokeAll(): Promise<{ ok: boolean; count?: number; status?: RemoteStatus }>;
+    kill(): Promise<{ ok: boolean; status?: RemoteStatus }>;
+    setViewPaused(paused: boolean): Promise<{ ok: boolean; paused?: boolean }>;
+    stopView(): Promise<{ ok: boolean }>;
+    setState(state: unknown): Promise<boolean>;
+    onStatus(callback: (status: RemoteStatus) => void): () => void;
+    onCommand(callback: (command: { id: string; name: string; args?: Record<string, unknown> }) => void): () => void;
+    respond(id: string, result: unknown): Promise<boolean>;
+  };
   /** A victim reply captured (read-only) after the operator pressed Submit/Send in the Arena browser. */
   arena?: {
     onResponse(callback: (event: ArenaSubmitEvent) => void): () => void;

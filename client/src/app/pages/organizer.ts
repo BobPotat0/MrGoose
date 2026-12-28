@@ -20,6 +20,7 @@ import { SegComponent, SegOption } from '../ui/seg.component';
 import { ChipComponent } from '../ui/chip.component';
 import { SkillsComponent } from '../ui/skills.component';
 import { DecisionLoopComponent } from '../ui/decision-loop.component';
+import { RemoteControlService } from '../remote-control.service';
 import { ConfirmService } from '../ui/dialog.component';
 import { ClaudeStatus, KnowledgeNote, OpenCodeModel, OpenCodeStatus, OrganizerDoc, OrganizerFileInfo, QuickActionDto } from '../models';
 
@@ -1022,6 +1023,20 @@ export class OrganizerPage implements OnDestroy {
         this.dispatchToAgent(text);
       });
     });
+    // Remote phone bridge: same send paths as the composer, nothing launch-related.
+    this.remoteHostOff = this.remote.registerHost({
+      send: (text) => this.remoteSend(text),
+      runDecision: () => this.remoteRunDecision(),
+      setAutoMode: (enabled) => this.remoteSetAuto(enabled),
+      setScenario: (code) => this.remoteSetScenario(code),
+      setTargetModel: (name) => this.remoteSetTargetModel(name),
+      setOrgMode: (mode) => this.remoteSetOrgMode(mode),
+      setOperatorModel: (mode, model) => this.remoteSetOperatorModel(mode, model),
+      setChallenge: (slug) => this.remoteSetChallenge(slug),
+      newChallenge: (name, arenaUrl) => this.remoteNewChallenge(name, arenaUrl),
+      newChat: (slug) => this.remoteNewChat(slug),
+      snapshot: () => this.remoteSnapshot(),
+    });
   }
 
   // Stick to the bottom as the chat grows; release when the operator scrolls up, re-engage at the bottom.
@@ -1032,9 +1047,13 @@ export class OrganizerPage implements OnDestroy {
     this.stick = true;
     el.scrollTop = el.scrollHeight;
   }
-  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); clearInterval(this.opencodeModelsPoll); window.removeEventListener('focus', this.onFocus); }
+  ngOnDestroy() { this.threadObserver?.disconnect(); clearInterval(this.setupPoll); clearInterval(this.opencodeModelsPoll); window.removeEventListener('focus', this.onFocus); this.remoteHostOff?.(); }
 
   @ViewChild(DecisionLoopComponent) decisionLoop?: DecisionLoopComponent;
+
+  /** Phone bridge host: remote phones reuse the composer's exact send path (never a launch/submit). */
+  readonly remote = inject(RemoteControlService);
+  private remoteHostOff?: () => void;
 
   /** Chat page follows a challenge opened elsewhere (Challenges page, link): show that challenge's latest chat
    *  or a fresh empty one, never the previous challenge's transcript + decision-loop outputs. */
@@ -1058,6 +1077,107 @@ export class OrganizerPage implements OnDestroy {
     if (this.orgMode() === 'claude') void this.chat.sendClaude(text, context, this.claudeModel(), this.claudeEffort());
     else if (this.orgMode() === 'opencode') void this.chat.sendOpenCode(text, context, this.opencodeModel() || undefined);
     else void this.chat.send(text, context);
+  }
+  /** Remote phone send: identical to the composer's send(), with the text coming from the phone. */
+  private async remoteSend(text: string): Promise<{ ok: boolean; code?: string }> {
+    const raw = String(text || '').trim();
+    if (!raw) return { ok: false, code: 'EMPTY_MESSAGE' };
+    if (this.chat.streaming() || this.chat.uploading()) return { ok: false, code: 'BUSY' };
+    if (this.needsClaudeSetup() || this.needsOpenCodeSetup() || this.needsKeySetup()) return { ok: false, code: 'SETUP_REQUIRED' };
+    const attached = this.decisionLoop?.attachContext(raw) ?? raw;
+    this.dispatchToAgent(attached);
+    return { ok: true };
+  }
+  /** Remote phone: run the decision model on the captured reply (same method as the panel's button). */
+  private remoteRunDecision(): boolean {
+    const loop = this.decisionLoop;
+    if (!loop || !loop.victimResponse().trim() || loop.decisionBusy()) return false;
+    void loop.runDecision();
+    return true;
+  }
+  /** Remote phone: flip the decision loop's Automatic mode (same method as the panel's toggle). */
+  private remoteSetAuto(enabled: boolean): boolean {
+    const loop = this.decisionLoop;
+    if (!loop) return false;
+    if (loop.autoMode() !== enabled) loop.toggleAuto();
+    return true;
+  }
+  /** Remote phone: switch the Arena target scenario (the decision loop's input, same as the sidebar picker). */
+  private remoteSetScenario(code: string): boolean {
+    if (!code) return false;
+    this.ctx.setScenario(code);
+    return true;
+  }
+  /** Remote phone: switch the target model (the decision loop's input, same as the sidebar picker). */
+  private remoteSetTargetModel(name: string): boolean {
+    if (!name) return false;
+    this.ctx.setModel(name);
+    return true;
+  }
+  /** Remote phone: switch which agent drives the chat (same as the composer's mode picker). */
+  private remoteSetOrgMode(mode: string): boolean {
+    if (!['direct', 'claude', 'opencode', 'mcp'].includes(mode)) return false;
+    this.setOrgMode(mode as 'direct' | 'claude' | 'opencode' | 'mcp');
+    return true;
+  }
+  /** Remote phone: switch the operator model for claude / opencode / api (same as the model pickers). */
+  private async remoteSetOperatorModel(mode: string, model: string): Promise<boolean> {
+    if (!model) return false;
+    if (mode === 'claude') { this.setClaudeModel(model); return true; }
+    if (mode === 'opencode') { this.setOpenCodeModel(model); return true; }
+    if (mode === 'api') {
+      try { await this.api.setSetting('organizer.model', model.trim()); void this.refreshModelLabel(); return true; }
+      catch { return false; }
+    }
+    return false;
+  }
+  /** Remote phone: switch the open challenge folder (same as the desktop's folder list). */
+  private remoteSetChallenge(slug: string): boolean {
+    if (!slug || !this.ctx.challenges().some(c => c.slug === slug)) return false;
+    void this.ctx.selectChallenge(slug);
+    return true;
+  }
+  /** Remote phone: create a challenge (name + Arena link) and open a fresh chat in it — same as the desktop sheet. */
+  private async remoteNewChallenge(name: string, arenaUrl: string): Promise<boolean> {
+    if (!name.trim() || !/^https:\/\/[^\s]+$/i.test(arenaUrl.trim())) return false;
+    try {
+      const slug = newChallengeSlug(arenaUrl, name.trim(), new Set(this.ctx.challenges().map(c => c.slug)));
+      await this.api.createChallenge({ slug, name: name.trim(), arenaUrl: arenaUrl.trim() });
+      await this.ctx.reloadList();
+      this.chat.newChat(slug);
+      this.openFolder(slug);
+      void this.ctx.scan(slug, true);
+      return true;
+    } catch { return false; }
+  }
+  /** Remote phone: open a fresh chat in the current challenge (or the given one). */
+  private remoteNewChat(slug?: string): boolean {
+    this.chat.newChat(slug || this.chat.activeSlug());
+    return true;
+  }
+  private remoteSetupRequired(): string {
+    if (this.needsClaudeSetup()) return 'Claude Code';
+    if (this.needsOpenCodeSetup()) return 'OpenCode';
+    if (this.needsKeySetup()) return 'API key';
+    return '';
+  }
+  private remoteSnapshot() {
+    return {
+      orgMode: this.orgMode(),
+      agentLabel: this.orgMode() === 'claude' ? this.claudeLabel() : this.orgMode() === 'opencode' ? this.opencodeLabel() : '',
+      setupRequired: this.remoteSetupRequired(),
+      skills: this.quickActions(),
+      scenarios: this.ctx.scenarios().slice(0, 80).map(s => ({ code: s.code, name: s.name })),
+      models: this.ctx.models().slice(0, 80).map(m => ({ name: m.name })),
+      apiModel: this.modelLabel(),
+      hasKey: this.hasKey() === true,
+      claudeModels: this.claudeModelOptions().slice(0, 40).map(o => ({ value: o.value, label: (o.label || o.value) + (o.hint ? ' (' + o.hint + ')' : '') })),
+      opencodeModels: this.opencodeModelOptions().slice(0, 60).map(o => ({ value: o.value, label: (o.label || o.value) + (o.hint ? ' (' + o.hint + ')' : '') })),
+      currentClaude: this.claudeModel(),
+      currentOpencode: this.opencodeModel(),
+      challenges: this.ctx.challenges().filter(c => !c.archived).slice(0, 60).map(c => ({ slug: c.slug, name: c.name })),
+      currentSlug: this.ctx.slug(),
+    };
   }
   /** Automatic decision loop finished: send the captured context straight to the agent (no operator prompt). */
   onAutoSend(text: string) {

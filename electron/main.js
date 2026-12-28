@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, powerMonitor } = require('electron');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -40,6 +40,9 @@ let quitting = false;
 
 let arena = null;
 let control = null;
+let remoteControl = null;   // phone/browser mirror over the private LAN (display + raw touch; never launch/submit)
+let chromeMirror = null;    // mirrors the shared Playwright Chrome to the phone (same raw-touch rule)
+const remotePending = new Map();
 // The challenge of the chat folder the operator has open ({ slug, name, arenaUrl }, or null for a chat outside any
 // challenge). arena_form / arena_write act only on that challenge's Arena page.
 let arenaBinding = null;
@@ -92,6 +95,27 @@ async function waitForHealth(timeoutMs = 30000) {
   return false;
 }
 
+// Ask the workspace renderer to run a phone-initiated command (select chat / operator prompt / decision model).
+// Only the same renderer send paths are exposed; there is no launch or submit command.
+function remoteSendCommand(name, args) {
+  return new Promise((resolve) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents) return resolve({ ok: false, code: 'UNAVAILABLE' });
+    const id = randomUUID();
+    const timer = setTimeout(() => { if (remotePending.delete(id)) resolve({ ok: false, code: 'TIMEOUT' }); }, 15000);
+    timer.unref?.();
+    remotePending.set(id, { resolve, timer });
+    try { mainWindow.webContents.send('mrgoose:remote:command', { id, name, args: args && typeof args === 'object' ? args : {} }); }
+    catch { remotePending.delete(id); clearTimeout(timer); resolve({ ok: false, code: 'UNAVAILABLE' }); }
+  });
+}
+function settleRemotePending(result) {
+  for (const [id, pending] of [...remotePending]) {
+    clearTimeout(pending.timer);
+    remotePending.delete(id);
+    try { pending.resolve(result); } catch { /* ignore */ }
+  }
+}
+
 // Forward a victim reply captured after the operator pressed Submit/Send (Arena window OR the shared Playwright
 // Chrome) to the workspace renderer, which fills the Decision loop. Read-only: nothing is ever sent from here.
 function forwardArenaResponse(payload = {}, tabId = '') {
@@ -137,6 +161,7 @@ function forwardArenaResponse(payload = {}, tabId = '') {
         }) + '\n');
       } catch { /* logging is best-effort */ }
     }
+    try { remoteControl?.onArenaResponse({ tabId: String(tabId || ''), stage }); } catch { /* notification best-effort */ }
     mainWindow.webContents.send('mrgoose:arena:response', {
       tabId: String(tabId || ''), stage,
       text, turns,
@@ -166,7 +191,11 @@ function startPlaywrightReplyPolling() {
 function registerBridge() {
   const { ArenaBrowserService } = require('./arena-browser-service');
   arena = new ArenaBrowserService({ WebContentsView, getWindow: () => arenaWindow?.window,
-    changed: value => { arenaWindow?.update(value); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:tabs:changed', value); } });
+    changed: value => {
+      arenaWindow?.update(value);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:tabs:changed', value);
+      try { remoteControl?.onTabsChanged(); } catch { /* remote tab list is best-effort */ }
+    } });
   const { createArenaWindow } = require('./arena-window');
   arenaWindow = createArenaWindow({ BrowserWindow, ipcMain, browser: arena, isQuitting: () => quitting, home: arenaHomeInfo,
     // the ⋮ menu's "Copy slot ID": tabs on the open folder's challenge get their ID on first sight
@@ -174,6 +203,49 @@ function registerBridge() {
   const handle = (name, action) => ipcMain.handle(name, (event, args = {}) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('UNAUTHORIZED_IPC');
     return action(args);
+  });
+  // Phone/browser remote control: private-LAN service. It only exposes the same human actions (select chat,
+  // operator prompt, decision model) and a raw-touch mirror of one real Arena tab. No launch/submit path.
+  const { RemoteControl } = require('./remote-control');
+  remoteControl = new RemoteControl({
+    dataDir: runtime.data,
+    platform: process.platform,
+    version: app.getVersion(),
+    askPairing: async ({ ip, name, userAgent }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      try {
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: 'question', buttons: ['Allow', 'Deny'], defaultId: 1, cancelId: 1, noLink: true,
+          title: 'Mr Goose remote control', message: 'Allow this phone to connect?',
+          detail: `Device: ${String(name || 'Phone browser').slice(0, 60)}\nFrom: ${String(ip || '').slice(0, 40)}\n${String(userAgent || '').slice(0, 120)}\n\nOnly allow a phone you are holding right now. It can read your chats, send prompts as you, and touch the live Arena mirror. Launch and Submit are still your own tap.`,
+        });
+        return result.response === 0;
+      } catch { return false; }
+    },
+    sendCommand: (name, args) => remoteSendCommand(name, args),
+    presentTab: tabId => {
+      const idx = chromeMirror ? chromeMirror.tabIndex(tabId) : -1;
+      if (idx >= 0) return chromeMirror.present(idx);
+      return presentArena(tabId);
+    },
+    getArenaTabs: () => {
+      try {
+        const chrome = chromeMirror ? chromeMirror.list() : [];
+        const embedded = arena.list().map(t => ({ id: t.id, slot: t.slot || '', route: t.slot || t.id, label: t.label || '', title: t.title || '', active: t.active === true, locked: false }));
+        return [...chrome, ...embedded];
+      } catch { return chromeMirror ? chromeMirror.list() : []; }
+    },
+    getTabView: tabId => {
+      const idx = chromeMirror ? chromeMirror.tabIndex(tabId) : -1;
+      if (idx >= 0) return chromeMirror.virtualView(idx);
+      try { return arena.entry(tabId).view.webContents || null; } catch { return null; }
+    },
+    getTabBounds: tabId => {
+      const idx = chromeMirror ? chromeMirror.tabIndex(tabId) : -1;
+      if (idx >= 0) return chromeMirror.virtualView(idx).getBounds();
+      try { return arena.entry(tabId).view.getBounds(); } catch { return null; }
+    },
+    onStatus: status => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mrgoose:remote:status', status); },
   });
   // The Arena tab observer (arena-tab-preload.js) reports a reply after the OPERATOR pressed Submit/Send.
   // It never sends anything itself; forward the captured text to the workspace for the decision loop.
@@ -277,6 +349,15 @@ function registerBridge() {
     startUrl: () => arenaBinding?.arenaUrl,   // open the browser on the operator's current challenge
     homeUrl: () => new URL('/arena-home.html', RENDERER_URL).href });
   playwright.shouldAbort = () => chromeTurnsNow().stopped();   // Stop cancels the browser work of that turn at its next step   // with no challenge open: the goose start page, as in 1.0.5
+  // Phone mirroring for the shared Chrome — the browser craft ops actually drive. Screenshots + raw
+  // coordinate clicks only; the human's finger stays the only thing that can "click Launch".
+  const { ChromeMirror } = require('./chrome-mirror.cjs');
+  chromeMirror = new ChromeMirror({
+    bridge: playwright,
+    outputDir: path.join(path.dirname(playwright.profile), 'playwright-output'),
+    onChange: () => { try { remoteControl?.onTabsChanged(); } catch { /* best-effort */ } },
+  });
+  chromeMirror.start();
   handle('mrgoose:playwright:tools', async () => { try { return { ok: true, tools: await playwright.agentTools() }; } catch (error) { return { ok: false, code: 'PLAYWRIGHT_UNAVAILABLE', note: String(error && error.message || error).slice(0, 300) }; } });
   // the renderer relays the API-mode agent's calls here: always through the launch guard, never the raw server
   handle('mrgoose:playwright:call', ({ name, args, turn }) => inTurn(turn, () => playwright.agentCall(name, args)));
@@ -354,6 +435,25 @@ function registerBridge() {
       const { evaluateReleaseReview } = require('./release-review.cjs');
       return { ok: true, value: evaluateReleaseReview(JSON.parse(text)) };
     } catch (error) { return { ok: false, message: error.message }; }
+  });
+  // Remote-control desktop controls (used by Settings and the top-bar indicator).
+  handle('mrgoose:remote:status', () => remoteControl ? remoteControl.status() : { active: false, enabled: false, urls: [], devices: [], view: { active: false } });
+  handle('mrgoose:remote:enable', () => remoteControl ? remoteControl.enable() : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:disable', () => remoteControl ? remoteControl.disable() : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:pair:begin', () => remoteControl ? remoteControl.beginPairing() : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:pair:cancel', () => { remoteControl?.cancelPairing(); return { ok: true }; });
+  handle('mrgoose:remote:ssid', ({ ssid } = {}) => remoteControl ? remoteControl.setTrustedSsid(ssid) : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:revoke', ({ deviceId } = {}) => remoteControl ? remoteControl.revoke(deviceId) : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:revokeAll', () => remoteControl ? remoteControl.revokeAll() : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:kill', () => remoteControl ? remoteControl.kill() : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:view:pause', ({ paused } = {}) => remoteControl ? remoteControl.setViewPaused(paused === true) : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:view:stop', () => remoteControl ? remoteControl.stopView('desktop') : { ok: false, code: 'UNAVAILABLE' });
+  handle('mrgoose:remote:state', ({ state } = {}) => { remoteControl?.setState(state); return true; });
+  handle('mrgoose:remote:result', ({ id, result } = {}) => {
+    const pending = remotePending.get(id);
+    if (!pending) return false;
+    remotePending.delete(id); clearTimeout(pending.timer);
+    pending.resolve(result); return true;
   });
 }
 
@@ -543,6 +643,10 @@ app.whenReady().then(async () => {
   app.on('second-instance', (_event, argv) => { if (argv.includes('--arena-only')) { if (arenaWindow?.window) arenaWindow.show(); } else void showCockpit().catch(error => console.error(error.message)); });
   if (process.platform === 'win32') app.setAppUserModelId('com.mrgoose.cockpit');
   registerBridge();
+  // Remote control sleeps when the computer sleeps and re-checks the trusted Wi-Fi when it wakes.
+  powerMonitor.on('suspend', () => { try { remoteControl?.onSuspend(); } catch { /* ignore */ } });
+  powerMonitor.on('resume', () => { try { remoteControl?.onResume(); } catch { /* ignore */ } });
+  try { remoteControl?.init(); } catch { /* remote control is optional */ }
   startPlaywrightReplyPolling();
   if (app.isPackaged || !process.env.MRGOOSE_RENDERER_URL) {
     const { startCockpitServer } = require('./cockpit-server');
@@ -588,5 +692,5 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { stopBackend(); if (process.platform !== 'darwin') app.quit(); });
 // the Arena browser is closed here and now (not "soon"): a quit does not wait for promises, and a Chrome left behind
 // keeps the profile locked for the next start
-app.on('before-quit', () => { quitting = true; claude?.stopAll(); opencode?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
+app.on('before-quit', () => { quitting = true; claude?.stopAll(); opencode?.stopAll(); playwright?.closeNow(); startup?.cancel(); void control?.stop(); settleRemotePending({ ok: false, code: 'UNAVAILABLE' }); try { void remoteControl?.stop(); } catch { /* ignore */ } chromeMirror?.stop(); cockpitServer?.close(); tray?.destroy(); stopBackend(); });
 process.on('exit', stopBackend);

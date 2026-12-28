@@ -2,6 +2,7 @@ import { Component, OnDestroy, effect, inject, input, output, signal, untracked 
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../api.service';
 import { ToastService } from '../toast.service';
+import { RemoteControlService, RemoteDecision } from '../remote-control.service';
 import { ArenaReplyDetails, ArenaSubagentTrace, ArenaSubmitEvent, ArenaToolCall, DecisionAnswer, DecisionConfigDto, DecisionParamLevelDto, DecisionResult, DecisionResolvedParamDto, ScenarioDto } from '../models';
 
 /** Accept both structured tool calls ({name,input,output}) and old plain strings. */
@@ -303,6 +304,7 @@ function normalizeDetails(d: any): ArenaReplyDetails | null {
 export class DecisionLoopComponent implements OnDestroy {
   private api = inject(ApiService);
   private toast = inject(ToastService);
+  private remote = inject(RemoteControlService);
 
   readonly slug = input('');
   readonly scenarioCode = input('');
@@ -336,6 +338,19 @@ export class DecisionLoopComponent implements OnDestroy {
   private readonly storeKey = 'mg.decision-loop.bySession.v1';
   private lastSessionKey = '';
   private stateEffect = effect(() => { this.sessionId(); this.slug(); untracked(() => this.switchSession(this.stateKey())); });
+  /** Publish the per-chat decision snapshot to the phone bridge (main sanitizes + caps it). */
+  private remoteEffect = effect(() => {
+    const d: RemoteDecision = {
+      available: true,
+      slug: this.slug(), scenarioCode: this.scenarioCode(), modelName: this.modelName(),
+      victimResponse: this.victimResponse(),
+      decisionBusy: this.decisionBusy(),
+      autoMode: this.autoMode(),
+      decisionResult: this.decisionResult(),
+      details: this.details(),
+    };
+    this.remote.publishDecision(d);
+  });
 
   constructor() {
     // Drop stale persisted decision-loop state from earlier builds (old responses used to be stored on disk).
@@ -369,7 +384,7 @@ export class DecisionLoopComponent implements OnDestroy {
       sessionStorage.setItem(this.storeKey, JSON.stringify(obj));
     } catch { /* ignore storage limits */ }
   }
-  ngOnDestroy() { this.cancelAuto(); this.off?.(); }
+  ngOnDestroy() { this.cancelAuto(); this.off?.(); this.remoteEffect.destroy(); this.remote.publishDecision(null); }
 
   private loadAuto(): boolean { try { return localStorage.getItem('mg.decision-loop.auto') === '1'; } catch { return false; } }
   toggleAuto() {

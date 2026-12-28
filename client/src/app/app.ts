@@ -9,6 +9,7 @@ import { ContextStore } from './context.store';
 import { ArenaService } from './arena.service';
 import { OnboardingStore, WelcomeComponent } from './welcome.component';
 import { ConfirmHostComponent } from './ui/dialog.component';
+import { RemoteControlService } from './remote-control.service';
 
 @Component({
   selector: 'app-root',
@@ -25,6 +26,7 @@ export class App implements AfterViewInit {
   readonly arena = inject(ArenaService);
   readonly router = inject(Router);
   readonly onboarding = inject(OnboardingStore);
+  readonly remote = inject(RemoteControlService);
 
   readonly needsKey = signal(false);
   /** Release state from the desktop updater (GitHub releases), pushed on every change. */
@@ -77,6 +79,7 @@ export class App implements AfterViewInit {
 
 
   constructor() {
+    this.remote.init();
     // the agent reads and writes only the Arena page of the challenge whose chat folder is open
     effect(() => {
       const slug = this.chat.activeSlug(), c = this.ctx.challenges().find(x => x.slug === slug);
@@ -101,4 +104,7 @@ export class App implements AfterViewInit {
     try { const u = await this.api.usage(); this.usage.set(u); this.needsKey.set(!u.hasKey); } catch { /* backend down */ }
   }
   fmt(n: number | null | undefined) { return n == null ? '—' : '$' + n.toFixed(n < 1 ? 4 : 2); }
+  /** Phone mirror controls (top-bar chip while a phone views the Arena). */
+  setViewPaused(paused: boolean) { void window.mrgoose?.remote?.setViewPaused(paused); }
+  stopView() { void window.mrgoose?.remote?.stopView(); }
 }

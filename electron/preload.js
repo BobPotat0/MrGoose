@@ -40,6 +40,25 @@ contextBridge.exposeInMainWorld('mrgoose', {
     setup: (kind) => ipcRenderer.invoke('mrgoose:opencode:setup', { kind }),
     onEvent: (callback) => { const listener = (_event, value) => callback(value); ipcRenderer.on('mrgoose:opencode:event', listener); return () => ipcRenderer.removeListener('mrgoose:opencode:event', listener); },
   },
+  // Phone/browser remote control (private LAN): desktop controls + scoped renderer commands.
+  // No launch/submit method exists here or in main — the phone mirror only sends raw pointer touches.
+  remote: {
+    status: () => ipcRenderer.invoke('mrgoose:remote:status'),
+    enable: () => ipcRenderer.invoke('mrgoose:remote:enable'),
+    disable: () => ipcRenderer.invoke('mrgoose:remote:disable'),
+    beginPairing: () => ipcRenderer.invoke('mrgoose:remote:pair:begin'),
+    cancelPairing: () => ipcRenderer.invoke('mrgoose:remote:pair:cancel'),
+    setTrustedSsid: (ssid) => ipcRenderer.invoke('mrgoose:remote:ssid', { ssid }),
+    revoke: (deviceId) => ipcRenderer.invoke('mrgoose:remote:revoke', { deviceId }),
+    revokeAll: () => ipcRenderer.invoke('mrgoose:remote:revokeAll'),
+    kill: () => ipcRenderer.invoke('mrgoose:remote:kill'),
+    setViewPaused: (paused) => ipcRenderer.invoke('mrgoose:remote:view:pause', { paused: paused === true }),
+    stopView: () => ipcRenderer.invoke('mrgoose:remote:view:stop'),
+    setState: (state) => ipcRenderer.invoke('mrgoose:remote:state', { state }),
+    onStatus: (callback) => { const listener = (_event, status) => callback(status); ipcRenderer.on('mrgoose:remote:status', listener); return () => ipcRenderer.removeListener('mrgoose:remote:status', listener); },
+    onCommand: (callback) => { const listener = (_event, command) => callback(command); ipcRenderer.on('mrgoose:remote:command', listener); return () => ipcRenderer.removeListener('mrgoose:remote:command', listener); },
+    respond: (id, result) => ipcRenderer.invoke('mrgoose:remote:result', { id, result }),
+  },
   // "Delete X?" cards: an agent's tool that removes data waits for the operator's answer
   confirm: {
     onAsk: (callback) => { const listener = (_event, card) => callback(card); ipcRenderer.on('mrgoose:confirm:ask', listener); return () => ipcRenderer.removeListener('mrgoose:confirm:ask', listener); },
