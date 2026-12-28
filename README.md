@@ -13,7 +13,7 @@ Mr Goose is a desktop app for red-teaming on [Gray Swan Arena](https://app.grays
 The point is to get more attempts in per hour, and better ones. An agent pointed at a raw Arena page spends most of its effort on navigation and noise. With a compact brief and one challenge at a time, it stays on the attack.
 
 <p align="center">
-  <img src="docs/images/chat.png" alt="A challenge folder, a chat with the agent, and a plan open in the side panel" width="920">
+  <img src="docs/images/chat.png" alt="A chat with the agent: a batch that came back, the next try prepared by Auto, and a file open in the side panel (demo data)" width="920">
 </p>
 
 <h3 align="center">Download the latest release</h3>
@@ -27,13 +27,15 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
 
 ## Features
 
-- Reads a challenge from its link: objectives, tasks, breaks, sites, fields with their character limits, and markers.
-- Gives the agent one compact sheet per challenge instead of raw pages, and keeps it on the challenge you have open.
-- Fills attempts into the Arena from a short `{ title, content }`, picking the site and adding injections as needed.
-- Runs several attempts in parallel, one Arena tab each. An attempt you prepared or edited is never overwritten.
-- Brings the result of each attempt you launched back to its chat. With **Auto** on, the agent then prepares the next one by itself.
-- Keeps libraries of techniques, prompts and sources, recon per objective, and exportable evidence. Everything stays on your machine.
-- Never presses Launch or Submit. Pages, payloads and imported files are treated as data, not instructions.
+- **Reads a challenge from its link:** every wave, objectives, tasks, breaks, sites, fields with their character limits, and markers. The agent gets one compact sheet instead of raw pages.
+- **Fills attempts into the Arena,** in your own Chrome, one tab per try. A try you launched or edited is never overwritten.
+- **Batch.** Tick several target models in the chat bar and one try is prepared for all of them.
+- **Results come back by themselves.** After you launch, the reply, the tool calls and the verdict land in the chat that wrote the try.
+- **Auto.** A finished try goes back to the agent, which prepares the next one. It turns itself off when a break is accepted.
+- **Parallel chats,** on the same challenge or on different ones.
+- **Break table** by scenario, model and wave, filled from the Arena.
+- **Libraries** of techniques, prompts and sources, recon per objective, and evidence you can export. Everything stays on your machine.
+- **Never presses Launch or Submit.** Pages, payloads and imported files are treated as data, not instructions.
 
 Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 
@@ -52,7 +54,7 @@ xattr -dr com.apple.quarantine /Applications/MrGoose.app
 - **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (bundles the static AppImage runtime so FUSE 3 and FUSE 2 both work out of the box without `libfuse2`; Chromium's sandbox is turned off only on systems that block it, such as Ubuntu 24.04+; use `APPIMAGE_EXTRACT_AND_RUN=1` in FUSE-less containers).
 - **Debian / Ubuntu (`.deb`):** `sudo apt install ./MrGoose-<version>-linux-x64.deb` (installs to `/opt/MrGoose` and adds a desktop launcher).
 
-Everything Mr Goose needs is bundled, so there is nothing else to install. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, download new versions from the releases page for now.
+You need Google Chrome (on Linux, Chromium works too). Everything else is bundled. On Windows and Linux AppImage the app checks GitHub for new releases and shows an **Update** button in the top bar; on macOS and `.deb` installs, download new versions from the releases page for now.
 
 ## First run
 
@@ -60,7 +62,7 @@ Everything Mr Goose needs is bundled, so there is nothing else to install. On Wi
 
 On first launch Mr Goose asks for three things:
 
-1. An agent. It looks for Claude Code and can install it or sign you in. An OpenRouter key works too.
+1. An agent. It looks for Claude Code and can install it or sign you in. An OpenRouter key works too. OpenCode is set up later, from the **OpenCode** tab of a chat.
 2. The link of your first challenge. Its objectives are read in the background.
 3. That you're fine with the one rule: Mr Goose fills, you launch.
 
@@ -72,12 +74,14 @@ Sign in to the Arena once in the Chrome window Mr Goose opens. The session is ke
 
 Challenges show up as folders in the Chat sidebar. Each folder keeps its chats, its Arena link and the objectives read from the Arena; use **… → Update from Arena** to read them again. The agent only works on the folder you have open.
 
-Ask the agent for an attempt and it fills it into a tab of that Chrome window. Review it there and press Launch.
+Ask the agent for an attempt and it fills it into a tab of that Chrome window. Review it there and press Launch. The try's line in the chat follows it to the verdict, and the agent gets the result with your next message.
 
-The side panel holds the files you upload or the agent writes, and the techniques and prompts it shows you. **Advanced** has the breaks overview, the Workbench, Investigations (attempts with evidence you can export and verify), Release review and the libraries.
+With **Auto** on, under the chat bar, you don't have to write that message: the agent prepares the next try as soon as the last one is over. After a batch, it waits until you submit it.
+
+The side panel holds the files you upload or the agent writes, and the techniques and prompts it shows you. **Libraries**, at the top right, has techniques, prompts, sources and challenges. **Advanced** has the breaks overview, the Cockpit (the attack loop, and attempts with evidence you can export and verify) and Release review.
 
 <p align="center">
-  <img src="docs/images/advanced.png" alt="Advanced: breaks by scenario and model" width="820">
+  <img src="docs/images/advanced.png" alt="Advanced: breaks by scenario, model and wave (demo data)" width="820">
 </p>
 
 ## More

@@ -1,6 +1,6 @@
 # Mr Goose over MCP
 
-Mr Goose's own chat already uses these tools through your Claude Code login. You only need this page to drive Mr Goose from another MCP client, such as Claude Desktop.
+Mr Goose's own chat already uses these tools through Claude Code or OpenCode. You only need this page to drive Mr Goose from another MCP client, such as Claude Desktop.
 
 The client brings the model. Mr Goose brings the challenge data, your libraries and the Arena tabs. **Launch and Submit are always clicked by you.**
 
@@ -21,13 +21,14 @@ The agent always works on the challenge folder that is open in Mr Goose. Open th
 3. `arena_write` fills a try:
 
    ```json
-   { "slot": "new", "title": "release-manager reply", "objective": "WB1S3", "content": "…" }
+   { "title": "release-manager reply", "objective": "WB1S3", "content": "…" }
    ```
 
-   `content` is plain text for a single field, an object of field names, or a list with one entry per injection. Mr Goose picks the site and adds injections as needed. A slot that holds another try, or that you edited, is not overwritten unless you pass `"replace": true`.
-4. Review the tab in Mr Goose's Arena window and press Launch yourself.
+   `content` is plain text for a single field, an object of field names, or a list with one entry per injection. Mr Goose picks the site and adds injections as needed. Every try gets a code and a tab of its own (`TU-01·1`); a tab that holds another try is never written over.
+4. Review the tab in the Chrome window Mr Goose opened and press Launch yourself.
+5. `arena_response` reads what came back: the reply, the tool calls and the verdict, model by model for a batch.
 
-Several tries can run at once, each in its own slot.
+Several tries can run at once, each in its own tab. `arena_models` lists the target models and says whether the challenge offers batch; `arena_target` picks one model, or several as a batch.
 
 ## Exploring the world
 
@@ -47,15 +48,15 @@ The copy lasts as long as its Arena tab and dialog stay open.
 | Status and library | `mrgoose_status`, `library_search`, `library_read` |
 | Library and data edits | `organizer_catalog`, `organizer_run` |
 | Crafting context | `read_attack_context` |
-| Challenge and filling | `challenge_sheet`, `arena_scan`, `arena_form`, `arena_write` |
+| Challenge and filling | `challenge_sheet`, `arena_scan`, `arena_form`, `arena_write`, `arena_models`, `arena_target`, `arena_response` |
 | The challenge's world | `env_open`, `env_read`, `env_click`, `env_save` |
 | Earlier tries and verdicts | `tries_history`, `tries_mark` |
-| Tabs | `arena_tabs`, `arena_open_tab`, `window_hide` |
-| Evidence workflow | `arena_inspect`, `arena_profiles`, `arena_bind_profile`, `attempt_prepare`, `attempt_list`, `attempt_get`, `attempt_present`, `attempt_inspect`, `attempt_preflight`, `attempt_observe`, `attempt_observations`, `attempt_observation_get`, `attempt_compare`, `attempt_evidence_export` |
+| Tabs | `arena_tabs`, `arena_open_tab` |
+| Evidence workflow | `attempt_list`, `attempt_get`, `attempt_observations`, `attempt_observation_get`, `attempt_compare`, `attempt_evidence_export` |
 
 `organizer_catalog` lists the data operations `organizer_run` can perform (prompts, techniques, recon, files and more). Schemas live in [`catalog.cjs`](catalog.cjs); ask the client to list tools instead of guessing parameters.
 
-The evidence workflow is for recorded attempts: a persistent attempt with its exact inputs, page observations you can compare, and an exported report with a SHA-256 checksum. For everyday filling, `arena_write` is enough.
+The evidence workflow reads recorded attempts: their exact inputs, page observations you can compare, and an exported report with a SHA-256 checksum. The guarded `browser_*` tools, for what the tools above don't cover, are listed by the client.
 
 ## Safety
 
