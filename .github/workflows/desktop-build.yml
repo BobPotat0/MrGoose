@@ -13,7 +13,6 @@ on:
           - win
           - mac
   push:
-    branches: ['codex/desktop-distribution']
     tags: ['v*']
 permissions:
   contents: write
