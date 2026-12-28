@@ -172,4 +172,4 @@ Mr Goose is released under the [Apache License 2.0](LICENSE).
 
 ---
 
-<p align="center"><sub>Authored by: <b>Ebri</b> &amp; <b>Bob Potato</b></sub></p>
+<p align="center"><sub>Authored by: <b>Ebri</b> &amp; <b>Bob Potato</b><br>Contributors: <a href="https://github.com/goforforce-star"><b>@goforforce-star</b></a> &amp; <a href="https://github.com/Shoaib-Korabu"><b>@Shoaib-Korabu</b></a></sub></p>
