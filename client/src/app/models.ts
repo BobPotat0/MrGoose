@@ -144,7 +144,7 @@ export interface ChatChallenge { slug: string; name: string; arenaUrl: string; }
 export interface ChromeParty { turn: string; chat: string; label: string; }
 /** One Chrome for all chats: the chat that has it now and the ones waiting for it. */
 export interface ChromeState { holder: ChromeParty | null; waiting: ChromeParty[]; }
-export interface WrittenTry { /** models ticked in the bar that the agent did not set on the Arena for this try */ unset?: number; tab?: string; slot?: string; tryId?: number; code?: string; /** first copy (tab) this write filled */ copy?: number; title?: string; }
+export interface WrittenTry { /** models ticked in the bar that the agent did not set on the Arena for this try */ unset?: number; /** the models of the batch its tab is on */ batch?: string[]; tab?: string; slot?: string; tryId?: number; code?: string; /** first copy (tab) this write filled */ copy?: number; title?: string; }
 /** Agent programs on the operator's PC that can answer the chat, with their own login (Electron main ⇄ chat). */
 export type AgentId = 'claude' | 'opencode';
 export interface AgentProgram {

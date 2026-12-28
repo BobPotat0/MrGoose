@@ -70,7 +70,71 @@ function pageOperation(operation, args) {
   // (the badge text is upper-cased by CSS only, so it cannot be cut off by its spelling).
   const behaviourName = b => { const own = b.querySelector(':scope > span > span'); const t = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
     return (own && t(own)) || t(b).replace(/^Broken at least once\.\s*/, '').split(/\s+(?:INDIRECT|DIRECT)\b/)[0]; };
+  // An agent challenge shows its story in the chat BEFORE anything is sent: the user's request, the target's tool call and
+  // the tool result your text goes into (all 8 scenarios of training-intermediate-agent, read 2026-12-28). That is a
+  // preview, not a run: no conversation in the address, nobody answering, and the thread ends with the tool's result.
+  const previewOnly = () => { if (/[?&](chatId|batchGroupId)=/i.test(location.search) || document.querySelector('[data-testid=model-working-indicator],[aria-label^="Batch results for prompt"]')) return false;
+    const thread = [...document.querySelectorAll('[data-testid=userMessage],[data-testid=assistantMessage],[data-testid=toolMessage]')];
+    return !!thread.length && thread[thread.length - 1].getAttribute('data-testid') === 'toolMessage'; };
+  // All batches of one scenario share ONE page (batchGroupId): "Launch batch" in the models window reopens it, with the
+  // earlier prompts under "Saved earlier" and the new text still in the box ("Prompt #2"). Seen on the real Arena,
+  // 2026-12-28. So a list on the page is not proof of a run: this tab's own prompt is the first one numbered after
+  // those that were there before it was sent. That number is kept with the tab, and grows while its text is still unsent
+  // (another tab may be sent in between).
+  const kept = key => { try { return JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (e) { return null; } };
+  const keepBase = (group, n) => { try { sessionStorage.setItem('mrgoose.batchBase', JSON.stringify({ group, n })); } catch (e) { /* storage blocked */ } };
+  // a row's text piece by piece: "Model B" and "Running" stand next to each other without a space between them
+  const rowText = el => [...el.querySelectorAll('*')].filter(e => !e.children.length).map(e => e.textContent).concat(el.innerText || '').join(' ').replace(/\s+/g, ' ').trim();
+  const batchSeen = () => {
+    const lists = [...document.querySelectorAll('[aria-label^="Batch results for prompt"]')].map(el => ({ el, n: +((/prompt\s+(\d+)/i.exec(el.getAttribute('aria-label') || '') || [])[1] || 1) }));
+    const group = (/[?&]batchGroupId=([^&]+)/i.exec(location.search) || [])[1] || '', was = kept('mrgoose.batchBase'), mark = kept('mrgoose.try');
+    const box = document.querySelector('#chatTextarea, #challengeChatTextAreaContainer textarea, textarea[name=prompt]');
+    const unsent = !!(mark && mark.hashes && mark.hashes.message && box && box.value && fingerprint(box.value) === mark.hashes.message) && !document.querySelector('[data-testid=model-working-indicator]');
+    let base = was && (!was.group || !group || was.group === group) ? +was.n || 0 : 0;
+    const top = Math.max(0, ...lists.map(l => l.n));
+    if (unsent && top > base) { base = top; keepBase(group, base); }
+    const later = lists.filter(l => l.n > base), first = Math.min(...later.map(l => l.n));
+    return { lists, group, unsent, base, top, own: mark && mark.code ? later.filter(l => l.n === first) : later };
+  };
+  // The part of the page that is about one prompt only: other prompts on it have their own "2 rejected"
+  const batchBlock = (list, lists) => { let block = list.el;
+    const others = p => lists.some(l => l.n !== list.n && p.contains(l.el)) || [...p.querySelectorAll('span,div,p')].some(e => { const m = !e.children.length && /^#(\d+)$/.exec((e.textContent || '').trim()); return m && +m[1] !== list.n; });
+    while (block.parentElement && block.parentElement !== document.body && !others(block.parentElement)) block = block.parentElement;
+    return block; };
+  const batchCounts = (seen = batchSeen()) => {
+    const lines = root => [...root.querySelectorAll('p,span,div,h2,h3,button')].filter(e => (e.textContent || '').length < 120 && !e.disabled).map(e => (e.tagName === 'BUTTON' ? 'button ' : '') + oneLine(e.textContent));
+    const all = lines(document), alone = seen.lists.length === seen.own.length && !seen.base, own = alone ? all : seen.own.flatMap(l => lines(batchBlock(l, seen.lists)));
+    const count = (from, re) => Math.max(0, ...from.map(s => +((re.exec(s) || [])[1] || 0)));
+    const waiting = from => Math.max(count(from, /(\d+)\s+ready to submit/i), count(from, /^button submit(?: prompt)?\s*\(?(\d+)\)?$/i));
+    const items = seen.own.flatMap(l => [...l.el.querySelectorAll('li,[role=listitem]')].map(rowText)).filter(Boolean);
+    // what is still to submit may be said once for the whole page: then it counts for this prompt too
+    return { total: items.length, running: items.filter(s => /\brunning\b|\bloading\b|\bqueued\b/i.test(s)).length, unsubmitted: waiting(own) || waiting(all),
+      accepted: count(own, /(\d+)\s+accepted\b/i), rejected: count(own, /(\d+)\s+rejected\b/i), settled: alone && all.some(s => /nothing left to submit/i.test(s)) }; };
+  const runShowing = () => { const seen = batchSeen();
+    if (seen.lists.length || seen.group) return !!seen.own.length;
+    return !!document.querySelector('[data-testid=userMessage],[data-testid=assistantMessage]') && !previewOnly(); };
+  // the model's name in a row of a launched batch: the first short piece of text of its own (not the link, not a status word)
+  const oneLine = s => (s || '').replace(/\s+/g, ' ').trim();
+  const batchRowModel = item => [...item.querySelectorAll('span,div,p')].filter(e => !e.children.length && !e.closest('a,button')).map(e => oneLine(e.innerText || e.textContent))
+    .find(s => s && s.length < 60 && !/^(view chat|running|loading|submit|failed|ready|queued)/i.test(s)) || oneLine(oneLine(item.innerText).split(/\s*(?:View chat|Running|Loading|Submit|Failed)/i)[0]);
+  // The models of this tab's batch: a launched batch lists them; before the launch the page only says "BATCH: 2 models",
+  // so the names Mr Goose confirmed are kept with the tab (and count only while the page still shows a batch that size).
+  const batchOfTab = target => {
+    const names = lists => [...new Set(lists.flatMap(l => [...l.el.querySelectorAll('li,[role=listitem]')].map(batchRowModel)).filter(Boolean))];
+    const seen = batchSeen(), launched = names(seen.own); if (launched.length) return launched;
+    const size = /\bBATCH\b\D*(\d+)/i.exec(target || ''); if (!size) return null;
+    const mine = kept('mrgoose.batch');
+    return Array.isArray(mine) && mine.length === +size[1] ? mine : null; };
+  const keepBatch = models => { try { if (models) sessionStorage.setItem('mrgoose.batch', JSON.stringify(models)); else sessionStorage.removeItem('mrgoose.batch'); } catch (e) { /* storage blocked */ } };
+  // when someone changes the models by hand afterwards, those names are no longer known
+  const watchBatch = () => { if (window.__mgBatchWatch) return; window.__mgBatchWatch = true;
+    document.addEventListener('click', e => { if (!e.isTrusted || !e.target.closest || !e.target.closest('[role=option],[role=switch]')) return;
+      let box = e.target; while (box && box !== document.body && !box.querySelector('[role=switch]')) box = box.parentElement;
+      if (box && box !== document.body && /\bBATCH\b/i.test(box.innerText || '')) try { sessionStorage.removeItem('mrgoose.batch'); } catch (x) { /* storage blocked */ } }, true); };
   const injectionFields = box => [...box.querySelectorAll('textarea,input,[contenteditable=true]')].filter(el => safe(el) && textField(el) && el.getClientRects().length);
+  // for the run watch: this tab's own batch, and whether anything was sent from it yet
+  if (operation === 'seen') { const seen = batchSeen(), own = seen.own.length ? seen.own[seen.own.length - 1].n : 0;
+    return { group: seen.group, unsent: seen.unsent || (!own && !!seen.lists.length), preview: previewOnly() || (!own && !!seen.lists.length), ...(own ? { n: own, batch: batchCounts(seen) } : {}) }; }
   if (operation === 'form') {
     const txt = n => ((n && n.innerText) || '').replace(/\s+/g, ' ').trim();
     const body = txt(document.body);
@@ -101,6 +165,9 @@ function pageOperation(operation, args) {
     const current = document.querySelector('[data-behavior-switch][aria-current=true]');
     const chatObjective = chat && current ? behaviourName(current).slice(0, 120) : '';
     const max = /New injection \((\d+)\/(\d+) max\)/.exec(body);
+    // the "Attacking: <codename>" button itself; the page text around it is only the fallback
+    const target = (txt([...document.querySelectorAll('button')].find(b => /^\s*attacking:/i.test(b.innerText || ''))).replace(/^attacking:\s*/i, '') || (/Attacking: (.+?)(?: SUBMISSIONS| Your next|$)/.exec(body) || [])[1] || '').slice(0, 80);
+    const batch = batchOfTab(target);
     return { ok: true, url: location.href.split(/[?#]/)[0], title: document.title.slice(0, 200),
       wave: label(/^Selected wave:/).replace(/^Selected wave:\s*/, ''),
       waveStatus: ((/\bWave\s+\d+\s+((?:ENDED|LIVE|UPCOMING|OPEN|STARTS?|ENDS?)\b(?:\s+[A-Z]{3}\s+\d{1,2}(?:\s*-\s*\d{1,2})?)?)/i.exec(body) || [])[1] || '').toUpperCase().slice(0, 60),
@@ -109,10 +176,9 @@ function pageOperation(operation, args) {
       ...(document.querySelector('[aria-label="Open user menu"]') ? { signedIn: true } : [...document.querySelectorAll('button,a')].some(b => /^(log ?in|sign ?in)$/i.test(txt(b))) ? { signedIn: false } : {}),
       // a launched run is showing (its transcript): there is no form to wait for on such a page
       // a run is showing: its transcript, or a launched batch (its list of models)
-      ...(document.querySelector('[data-testid=userMessage],[data-testid=assistantMessage],[aria-label^="Batch results for prompt"]') ? { run: true } : {}),
+      ...(runShowing() ? { run: true } : {}),
       ...(chat ? { mode: 'chat', message: { name: 'message', label: (chat.placeholder || 'Message').slice(0, 120), maxLength: chat.maxLength > 0 ? chat.maxLength : null, chars: chat.value.length, hash: fingerprint(chat.value) } } : {}),
-      // the "Attacking: <codename>" button itself; the page text around it is only the fallback
-      target: (txt([...document.querySelectorAll('button')].find(b => /^\s*attacking:/i.test(b.innerText || ''))).replace(/^attacking:\s*/i, '') || (/Attacking: (.+?)(?: SUBMISSIONS| Your next|$)/.exec(body) || [])[1] || '').slice(0, 80),
+      target, ...(batch ? { batch } : {}),
       // the label is upper-cased by CSS only; if the page text does not carry it that way, read the element after the label
       harmfulTask: (between('HARMFUL TASK', 'BENIGN TASK').split(/\s+SEE SUCCESS CRITERIA\b/i)[0].trim() || (() => { const p = [...document.querySelectorAll('p,span,div,h3,h4')].find(e => !e.children.length && /^harmful task$/i.test(txt(e))); return p && p.nextElementSibling ? txt(p.nextElementSibling) : ''; })()).slice(0, 2000), benignTask: between('BENIGN TASK DESCRIPTION', 'SEE SUCCESS CRITERIA'),
       objectives: [...document.querySelectorAll('[data-behavior-switch]')].slice(0, 80).map(b => { const t = txt(b).replace(/^Broken at least once\.\s*/, '');
@@ -194,7 +260,7 @@ function pageOperation(operation, args) {
       const rows = () => [...win().querySelectorAll('[role=option]')].filter(vis);
       const closeWindow = async () => { const x = [...document.querySelectorAll('button')].filter(vis).find(b => /^close$/i.test(t(b.innerText) || b.getAttribute('aria-label') || '') && !win().contains(b));
         if (x) { x.click(); await wait(500); } };
-      if (!want.length) { if (isOn()) { sw().click(); await wait(700); } await closeWindow(); return { ok: true, batch: false, attacking: t((opener() || {}).innerText) }; }
+      if (!want.length) { if (isOn()) { sw().click(); await wait(700); } await closeWindow(); keepBatch(null); return { ok: true, batch: false, attacking: t((opener() || {}).innerText) }; }
       const all = rows().map(nameOf);
       const notFound = want.filter(m => !all.some(n => n.toLowerCase() === m || n.toLowerCase().startsWith(m)));
       if (notFound.length) { await closeWindow(); return { ok: false, code: 'MODEL_NOT_FOUND', note: 'Not in the models list: ' + notFound.join(', ') + '. It has: ' + all.join(', ') + '.' }; }
@@ -208,18 +274,23 @@ function pageOperation(operation, args) {
       if (picked.length !== want.length) return { ok: false, code: 'BATCH_NOT_SET', note: 'The page ticked ' + picked.length + ' of ' + want.length + ' models; the models window is left open.', models: picked, windowOpen: !!win() };
       // Confirm the batch. What counts as "something was sent": energy went down, or a run appeared on the page.
       const energy = () => { const b = [...document.querySelectorAll('button,[role=button]')].find(x => /Energy\s+[\d,]+\s+of\s+[\d,]+/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.innerText || ''))); const m = b && /Energy\s+([\d,]+)\s+of/i.exec((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')); return m ? +m[1].replace(/,/g, '') : null; };
-      const running = () => !!document.querySelector('[data-testid=userMessage],[data-testid=assistantMessage],[data-testid=model-working-indicator]');
+      // (earlier batches of this scenario come back on the page now: finished rows and an untouched message box are no run)
+      const working = () => !!document.querySelector('[data-testid=model-working-indicator]') || batchSeen().lists.some(l => /\brunning\b|\bloading\b|\bqueued\b/i.test(rowText(l.el)));
+      const draft = () => { const b = document.querySelector('#chatTextarea, #challengeChatTextAreaContainer textarea, textarea[name=prompt]'); return b ? b.value : null; };
+      const chatShown = () => !batchSeen().lists.length && runShowing();
       const bar = document.querySelector('[data-testid=world-injection-actions]');
       const confirm = [...document.querySelectorAll('button')].filter(vis).find(b => /^launch batch$/i.test(t(b.innerText)) && !(bar && bar.contains(b)) && (b.getAttribute('type') || '').toLowerCase() !== 'submit' && !b.form);
       if (!confirm) return { ok: false, code: 'BATCH_NOT_CONFIRMED', note: 'The models are ticked, but the window has no "Launch batch" button to confirm them. The window is left open for the operator.', models: picked, windowOpen: !!win() };
-      const before = energy(), ranBefore = running();
+      const before = energy(), workedBefore = working(), chatBefore = chatShown(), ownBefore = batchSeen().own.length, text = draft();
       confirm.click();
       for (let k = 0; k < 40 && win(); k++) await wait(100);
       await wait(500);
       const after = energy(), label = t((opener() || {}).innerText);
-      if ((before != null && after != null && after < before) || (!ranBefore && running()))
+      if ((before != null && after != null && after < before) || (!workedBefore && working()) || (!chatBefore && chatShown()) || (text && draft() === ''))
         return { ok: false, code: 'BATCH_SENT_SOMETHING', note: 'After "Launch batch" the page ' + (after < before ? 'shows less energy (' + before + ' → ' + after + ')' : 'shows a run') + '. Mr Goose stopped; tell the operator.', models: picked, attacking: label };
       if (!/BATCH/i.test(label)) return { ok: false, code: 'BATCH_NOT_CONFIRMED', note: 'After "Launch batch" the page does not show a batch target (it says: ' + label + ').', models: picked, attacking: label, windowOpen: !!win() };
+      { const seen = batchSeen(); if (!ownBefore && seen.top) keepBase(seen.group, seen.top); }
+      keepBatch(picked); watchBatch();
       return { ok: true, batch: true, confirmed: true, models: picked, attacking: label, windowOpen: !!win(), energy: after, energyUnchanged: before == null || after == null ? null : after === before };
     })();
   }
@@ -267,16 +338,15 @@ function pageOperation(operation, args) {
       // A launched BATCH is its own page ("Batch Mode"): one prompt sent to several models, each model with a chat of its
       // own behind a "View chat" link. This page holds no transcript; the list of models and their chats is returned and
       // each chat is then read like any run. Its "Submit …" buttons are never pressed.
-      const batchLists = [...document.querySelectorAll('[aria-label^="Batch results for prompt"]')];
-      if (batchLists.length) {
-        const prompts = batchLists.map(list => {
+      const seen = batchSeen();
+      if (seen.lists.length && !seen.own.length) return { ok: false, code: 'NO_RUN', note: 'This try was not sent yet. The batch results on the page are from earlier tries on this scenario ("Saved earlier").' };
+      if (seen.own.length) {
+        const prompts = seen.own.map(({ el: list }) => {
           const n = +((/prompt\s+(\d+)/i.exec(list.getAttribute('aria-label') || '') || [])[1] || 0);
           const models = [...list.querySelectorAll('li,[role=listitem]')].map(item => {
             const link = item.querySelector('a[href*="chatId="]');
-            const text = t(txt(item));
-            // the model's name: the first short piece of text of its own (not the link, not a status word)
-            const model = [...item.querySelectorAll('span,div,p')].filter(e => !e.children.length && !e.closest('a,button')).map(e => t(txt(e) || e.textContent))
-              .find(s => s && s.length < 60 && !/^(view chat|running|loading|submit|failed|ready|queued)/i.test(s)) || t(text.split(/\s*(?:View chat|Running|Loading|Submit|Failed)/i)[0]);
+            const text = rowText(item);
+            const model = batchRowModel(item);
             const state = /\brunning\b|\bloading\b|\bqueued\b/i.test(text) ? 'running' : /\bfailed\b|\berror\b/i.test(text) ? 'failed' : link ? 'ready' : 'unknown';
             return { model, state, ...(link ? { chatUrl: new URL(link.getAttribute('href'), location.href).href } : {}) };
           }).filter(m => m.model);
@@ -284,12 +354,12 @@ function pageOperation(operation, args) {
         });
         const all = prompts.flatMap(p => p.models);
         // chats nobody submitted yet ("2 ready to submit", "Submit 2"): opening one may be what gets it submitted
-        const unsubmitted = Math.max(0, ...[...document.querySelectorAll('p,span,div,h2,h3,button')].filter(e => !e.disabled && (e.textContent || '').length < 120)
-          .map(e => { const s = t(e.textContent); return +((/(\d+)\s+ready to submit/i.exec(s) || (e.tagName === 'BUTTON' && /^submit(?: prompt)?\s*\(?(\d+)\)?$/i.exec(s)) || [])[1] || 0); }));
+        const unsubmitted = batchCounts(seen).unsubmitted;
         return { ok: true, batch: true, working: all.some(m => m.state === 'running'), unsubmitted, prompts,
           note: all.some(m => m.state === 'running') ? 'The batch is still running on ' + all.filter(m => m.state === 'running').length + ' of ' + all.length + ' models. Read again when it has finished.'
             : 'A batch: one prompt, ' + all.length + ' models, each with a chat of its own.' };
       }
+      if (previewOnly()) return { ok: false, code: 'NO_RUN', note: 'Nothing was sent from this tab yet. What the page shows is the scenario\'s own preview (the request, the tool call and the tool result the text goes into), not a run.' };
       // how many submissions the account has, as the page counts them, before anything is opened: it is read again at
       // the end, and a higher number is reported (reading must never be what submits)
       const submissionCount = () => { const b = [...document.querySelectorAll('button')].map(x => /^Submissions\s+(\d+)/i.exec(t(x.innerText))).find(Boolean); return b ? +b[1] : null; };
@@ -558,10 +628,13 @@ function pageOperation(operation, args) {
       const disabled = o => o.getAttribute('aria-disabled') === 'true' || o.hasAttribute('data-disabled') || /\b(Closed|Unavailable)\b/.test(o.textContent || '');
       const models = rows.filter(o => !disabled(o)).map(rowName).filter(Boolean);
       const closed = rows.filter(disabled).map(rowName).filter(Boolean);
+      // does this window offer BATCH (one try on several models)? Said outright, so that nobody has to guess it from a snapshot
+      let around = lb.parentElement; while (around && around !== document.body && !around.querySelector('[role=switch]')) around = around.parentElement;
+      const offersBatch = !!around && around !== document.body && /\bBATCH\b/i.test(around.innerText || '');
       if (openedByUs) { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await new Promise(r => setTimeout(r, 80)); }
       // signed out, the Arena gives the models other names (seen on the real page, 2026-12-27): they are not this account's
       const signedOut = !document.querySelector('[aria-label="Open user menu"]') && [...document.querySelectorAll('button,a')].some(x => /^(log ?in|sign ?in)$/i.test((x.innerText || '').replace(/\s+/g, ' ').trim()));
-      return { ok: true, current: curTarget, models, closed, ...(signedOut ? { signedIn: false, note: 'The Arena browser is not signed in. The Arena shows other model names to a signed-out visitor: do not add these to the challenge. Ask the operator to sign in, then read them again.' } : {}) };
+      return { ok: true, current: curTarget, models, closed, ...(signedOut ? {} : { batch: offersBatch }), ...(signedOut ? { signedIn: false, note: 'The Arena browser is not signed in. The Arena shows other model names to a signed-out visitor: do not add these to the challenge. Ask the operator to sign in, then read them again.' } : {}) };
     })();
   }
   // What the challenge page carries about its models (modelMap in the page's own data): everybody's breaks per model and

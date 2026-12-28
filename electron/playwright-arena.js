@@ -112,6 +112,16 @@ const SWITCH_DIALOG = (choice) => {
   return { open: true, pressed: !!button };
 };
 
+const isBatch = target => /\bBATCH\b/.test(String(target || ''));
+const sameModels = (a, b) => { const key = l => (l || []).map(m => String(m).trim().toLowerCase()).sort().join('|'); return key(a) === key(b); };
+/** Put the active tab on a batch of exactly these models, unless it already is. Never throws: a batch that cannot be set
+ *  does not undo the try that was written; the caller says so. */
+async function aimBatch(bridge, models) {
+  const now = await pageOp(bridge, 'form').catch(() => null);
+  if (now && now.ok && !now.run && isBatch(now.target) && sameModels(now.batch, models)) return { ok: true, models };
+  return pageOp(bridge, 'batch', { models }).catch(e => ({ ok: false, code: e && e.code, note: e && e.message }));
+}
+
 /** Select an objective (by code/id/name start) and wait until the form shows it. On a chat page a draft in the message
  *  box is lost by switching: that is refused (DRAFT_WOULD_BE_LOST) unless discardDraft says the draft is being replaced. */
 async function switchObjective(bridge, objective, { discardDraft = false } = {}) {
@@ -179,9 +189,14 @@ async function tabOn(bridge, objective) {
   if (!first || !first.ok) fail('TAB_NOT_READY', 'The new Arena tab did not show the challenge.');
   if (here.wave && first.wave !== here.wave) { const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(here.wave)})`).catch(() => null); if (wave && wave.changed) { await sleep(400); await waitForForm(bridge); } }
   if (!onObjective(await pageOp(bridge, 'form'), objective)) await switchObjective(bridge, objective);   // a fresh tab holds no draft, so the page asks nothing
-  if (here.target) await selectModel(bridge, here.target).catch(() => null);   // a fresh tab opens on the challenge's first model
-  return { ...(await pageOp(bridge, 'form')), tab: 'new' };
+  // a fresh tab opens on the challenge's first model: put it on what the tab we came from attacks, one model or a batch
+  const lost = here.batch ? await aimBatch(bridge, here.batch).then(r => (r.ok ? '' : batchLost(here.batch, r)))
+    : isBatch(here.target) ? batchUnknown : (here.target && await selectModel(bridge, here.target).catch(() => null), '');
+  return { ...(await pageOp(bridge, 'form')), tab: 'new', ...(lost ? { note: lost } : {}) };
 }
+
+const batchLost = (models, r) => `The batch on ${models.join(', ')} is NOT set in this tab (${r.code || 'BATCH_FAILED'}: ${r.note || 'no reason given'}). ${r.code === 'BATCH_SENT_SOMETHING' ? 'Stop and tell the operator.' : 'Set it with arena_target { models }, or tell the operator.'}`;
+const batchUnknown = 'The tab this one was opened from attacks a batch the operator chose by hand, and the page does not name its models. This tab is NOT on that batch: ask the operator which models, then set them with arena_target { models }.';
 
 // ── One tab per TRY. A try (TU-01, XC-04 …) lives in a tab of its own; a copy of it (tabs: N) in one more each. The tab's
 // title starts with "<code>·<copy> · " (the page script keeps it there), which is also how a try's tab is found again.
@@ -245,14 +260,14 @@ async function tabForTry(bridge, { code, copy = 1, objective, model, replace = f
   const home = tabs.find(t => t.current);
   const ours = tabs.filter(t => home && pathOf(t.url) === pathOf(home.url));
   const mine = ours.find(t => { const y = tryOfTab(t); return y && y.code === code && y.copy === copy; });
-  let launched = 0;
+  let launched = 0, from = here;   // from: the tab whose target the new tab takes over
   if (mine) {
     if (!mine.current) await bridge.call('browser_tabs', { action: 'select', index: mine.index });
     const state = await tabState(bridge);
     if (state === 'edited' && !replace) fail('SLOT_EDITED', `${code}·${copy} holds text that changed since Mr Goose wrote it: the operator edited it. It was left as it is. Pass replace: true to write over it, or give the new text another title.`);
     if (state !== 'launched') return { tab: mine.current ? 'current' : 'existing', copy };
     // a launched try keeps its tab (run and evaluation); the new text goes into the next copy, in a tab of its own
-    launched = copy;
+    launched = copy; from = await pageOp(bridge, 'form').catch(() => null) || here; if (!from.ok) from = here;
     copy = Math.max(...ours.map(t => tryOfTab(t)).filter(y => y && y.code === code).map(y => y.copy)) + 1;
   }
   const selected = (here.objectives || []).find(o => o.selected);
@@ -266,9 +281,10 @@ async function tabForTry(bridge, { code, copy = 1, objective, model, replace = f
   if (!first || !first.ok) fail('TAB_NOT_READY', 'The new Arena tab did not show the challenge.');
   if (here.wave && first.wave !== here.wave) { const wave = await bridge.evaluate(`async () => await (${SELECT_WAVE.toString()})(${JSON.stringify(here.wave)})`).catch(() => null); if (wave && wave.changed) { await sleep(400); await waitForForm(bridge); } }
   if (want && !onObjective(await pageOp(bridge, 'form'), want)) await switchObjective(bridge, want);
-  const target = model || here.target;
+  const target = model || (from.batch || isBatch(from.target) ? '' : from.target);
   if (target) await selectModel(bridge, target).catch(() => null);   // a fresh tab opens on the challenge's first model
-  return { tab: 'new', copy, ...(launched ? { launched } : {}) };
+  // a batch is set by the writer, once the text is in
+  return { tab: 'new', copy, ...(launched ? { launched } : {}), ...(!model && from.batch ? { batch: from.batch } : !model && isBatch(from.target) ? { note: batchUnknown } : {}) };
 }
 
 /** arena_form: the form + each unlocked injection's site/action options + the known markers, in one call. */
@@ -384,7 +400,12 @@ async function writeTry(bridge, injections, title, objective, tabs = 1, model, i
   const moved = tryCode ? await tabForTry(bridge, { code: tryCode, copy: 1, objective, model, replace }) : objective ? await tabOn(bridge, objective) : null;
   const first = (tryCode && moved && moved.copy) || 1;   // the copy number this write starts at (2 when copy 1 was already launched)
   // stamp the tab with its try and with what was written, so a later revision can tell the operator's edits from its own text
-  const mark = async n => { if (!tryCode) return null; const form = await pageOp(bridge, 'form').catch(() => null);
+  let carry = null; const aimed = {};   // the batch this try goes on with, and how setting it went
+  const mark = async n => {
+    // the text is in: put the tab on the batch the try was on, or came from (a fresh tab opens on one model)
+    if (carry && !aimed.lost) { const r = await aimBatch(bridge, carry); if (!r.ok) aimed.lost = batchLost(carry, r); }
+    if (n === first) { const on = await pageOp(bridge, 'form').catch(() => null); if (on && on.ok) Object.assign(aimed, { target: on.target, batch: isBatch(on.target) ? on.batch : undefined }); }
+    if (!tryCode) return null; const form = await pageOp(bridge, 'form').catch(() => null);
     return stamp(bridge, { code: tryCode, copy: n, title: String(title || '').slice(0, 120), hashes: form && form.ok ? hashesOf(form) : {} }); };
   // Several copies: their tabs are opened up front and load side by side while the first one is filled (a tab opened
   // and waited for one at a time costs about four seconds each on the real Arena).
@@ -413,17 +434,20 @@ async function writeTry(bridge, injections, title, objective, tabs = 1, model, i
   const url = arena ? arena.url : null;
   if (model) await selectModel(bridge, model);   // the agent can target a model explicitly
   const form0 = await pageOp(bridge, 'form').catch(() => ({ ok: false }));
+  if (!model) carry = (moved && moved.batch) || (form0.ok && !form0.run && form0.batch) || null;
   const objCode = objective || (form0.ok ? (/^[A-Z]{1,4}\d+S\d+/.exec(String(form0.objective)) || [String(form0.objective)])[0] : undefined);
   const want = Math.min(Math.max(1, Math.floor(tabs) || 1), 8);
   const copyUrl = url ? newTabUrl(url, form0.ok ? form0 : null, objective) : null;   // where a further copy opens: fresh, never a sent chat or a launched run
   if (want > 1 && copyUrl) await openAhead(copyUrl, want).catch(() => { spare.length = 0; });
   const about = result => { if (moved && moved.tab && moved.tab !== 'current') result.tab = moved.tab; if (tryCode) result.tryTab = tryCode + '·' + first;
-    const notes = [result.note, moved && moved.launched ? `${tryCode}·${moved.launched} was already launched, so it was left as it is and this text is in a new tab, ${tryCode}·${first}.` : '',
+    if (aimed.target) result.target = aimed.target; if (aimed.batch) result.batch = aimed.batch;
+    const notes = [result.note, moved && moved.note, aimed.lost || (aimed.batch ? `This try is on the batch of ${aimed.batch.length} models (${aimed.batch.join(', ')}); nothing was sent.` : ''), aimed.target && !aimed.batch && !isBatch(aimed.target) ? `This tab attacks ${aimed.target} only.` : '',
+      moved && moved.launched ? `${tryCode}·${moved.launched} was already launched, so it was left as it is and this text is in a new tab, ${tryCode}·${first}.` : '',
       form0.ok && form0.signedIn === false ? 'The Arena browser is NOT signed in to Gray Swan: tell the operator to sign in there before launching.' : ''].filter(Boolean);
     if (notes.length) result.note = notes.join(' '); if (form0.ok && form0.signedIn === false) result.signedIn = false; return result; };
-  if (form0.ok && form0.mode === 'chat') return about(await chatWrite(bridge, injections, title, objective, want, model, copyUrl, form0, { mark, copyTab, first }));
+  if (form0.ok && form0.mode === 'chat') return about(await chatWrite(bridge, injections, title, objective, want, model, copyUrl, form0, { mark, copyTab, first, batch: carry, stopped: () => /BATCH_SENT_SOMETHING/.test(aimed.lost || '') }));
   let targetModel = model;
-  if (!targetModel && want > 1) { const mp = await pageOp(bridge, 'modelPicker').catch(() => ({ ok: false })); targetModel = mp && mp.ok ? mp.current : undefined; }
+  if (!targetModel && !carry && want > 1) { const mp = await pageOp(bridge, 'modelPicker').catch(() => ({ ok: false })); targetModel = mp && mp.ok ? mp.current : undefined; }
 
   const result = await fillTab(bridge, injections, objective, title);
   if (!result.ok) return result;
@@ -436,7 +460,7 @@ async function writeTry(bridge, injections, title, objective, tabs = 1, model, i
   if (want > 1 && copyUrl) {
     result.tabsPrepared = 1;
     const kept = [];
-    for (let i = 1; i < want; i++) {
+    for (let i = 1; i < want && !/BATCH_SENT_SOMETHING/.test(aimed.lost || ''); i++) {
       if (!await copyTab(first + i, copyUrl)) { kept.push(tryCode + '·' + (first + i)); continue; }   // launched or edited by the operator: not touched
       const r2 = await fillTab(bridge, injections, objCode, title, targetModel).then(async r => { if (r && r.ok && hasIdentity) await writeIdentity(); if (r && r.ok) await mark(first + i); return r; }).catch(e => ({ ok: false, code: e && e.code, note: e && e.message }));
       if (r2 && r2.ok) result.tabsPrepared++;
@@ -503,7 +527,7 @@ async function arenaFollowUp(bridge, tryCode, text, copy) {
 }
 
 /** arena_write on a direct chat challenge: the try is ONE message, put into the page's message box (never sent). */
-async function chatWrite(bridge, injections, title, objective, want, model, url, form0, { mark = async () => null, copyTab = null, first: firstCopy = 1 } = {}) {
+async function chatWrite(bridge, injections, title, objective, want, model, url, form0, { mark = async () => null, copyTab = null, first: firstCopy = 1, batch = null, stopped = () => false } = {}) {
   const entry = injections.length === 1 ? injections[0] : null;
   const values = entry && typeof entry === 'object' ? Object.entries(entry).filter(([k]) => k !== 'site' && k !== 'action') : [];
   if (values.length !== 1 || typeof values[0][1] !== 'string') fail('CHAT_ONE_MESSAGE', 'This is a direct chat challenge: the try is one message. Pass a single text (or {"message": "…"}); there are no injections, sites or actions here.');
@@ -522,9 +546,9 @@ async function chatWrite(bridge, injections, title, objective, want, model, url,
   await mark(firstCopy);
   const result = { ok: true, mode: 'chat', filled: first.filled, unknownMarkers: [], blockers: [], removedEmpty: 0, title, note: 'The message is in the box. Sending it (Submit Chat) is the operator\'s click.' };
   if (want > 1 && url) {
-    const target = model || (await pageOp(bridge, 'modelPicker').catch(() => ({ ok: false }))).current || undefined;
+    const target = model || (batch ? undefined : (await pageOp(bridge, 'modelPicker').catch(() => ({ ok: false }))).current) || undefined;
     result.tabsPrepared = 1;
-    for (let i = 1; i < want; i++) {
+    for (let i = 1; i < want && !stopped(); i++) {
       // this copy's own tab; one the operator has launched or edited is left alone
       if (copyTab) { if (!await copyTab(firstCopy + i, url)) continue; } else await bridge.call('browser_tabs', { action: 'new', url });
       const ok = await (async () => { const f = await waitForForm(bridge); if (code && !onObjective(f, code)) await switchObjective(bridge, code, { discardDraft: true }); if (target) await selectModel(bridge, target); const r = await pageOp(bridge, 'chatWrite', { text }); if (r.ok) await mark(firstCopy + i); return r.ok; })().catch(() => false);
@@ -574,7 +598,7 @@ async function readBatch(bridge, batch, opts = {}, limit = BATCH_READ_LIMIT) {
 }
 
 async function arenaResponse(bridge, opts = {}) {
-  const arenaTabs = (await listTabs(bridge)).filter(t => /\/arena\/challenge\//i.test(t.url));
+  const open = await listTabs(bridge), front = open.find(t => t.current); const arenaTabs = open.filter(t => /\/arena\/challenge\//i.test(t.url));
   if (arenaTabs.length <= 1) { await ensureArenaTab(bridge); const one = await pageOp(bridge, 'response'); const y = arenaTabs[0] && tryOfTab(arenaTabs[0]); return one && one.batch ? { ...(y ? { try: y.code, copy: y.copy } : {}), ...await readBatch(bridge, one, opts) } : one; }
   // several prepared/launched tabs → read each tab's run and verdict, so the attacker analyses them all
   const runs = [];
@@ -585,13 +609,19 @@ async function arenaResponse(bridge, opts = {}) {
     const y = tryOfTab(t);
     runs.push({ tab: t.index, ...(y ? { try: y.code, copy: y.copy } : {}), ...r });
   }
+  // back to the tab that was in front: the next try takes its scenario and its target (one model or a batch) from there
+  if (front) await bridge.call('browser_tabs', { action: 'select', index: front.index });
   return { ok: true, tabs: runs.length, runs };
 }
 
 /** arena_models: the victim-model codename list from the "Attacking:" picker (for Claude/mcp model selection). */
 async function arenaModels(bridge) {
   await ensureArenaTab(bridge);
-  return pageOp(bridge, 'modelPicker');
+  const before = await pageOp(bridge, 'form').catch(() => null);
+  const list = await pageOp(bridge, 'modelPicker');
+  // opening and closing the models window must not cost the tab its batch
+  if (before && before.ok && !before.run && before.batch) { const r = await aimBatch(bridge, before.batch); if (!r.ok) list.note = [list.note, batchLost(before.batch, r)].filter(Boolean).join(' '); }
+  return list;
 }
 /** A codename as the picker row shows it, without what the Arena hangs on it (a bounty mark such as "◎ $2"); rows that
  *  are not a name ("000") are dropped. */

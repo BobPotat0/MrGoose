@@ -54,6 +54,8 @@ interface ChatContext { prefix: string; label: string; /** the target models tic
 interface LastSend { mode: 'direct' | AgentId; context?: ChatContext; model?: string; effort?: string }
 /** Automatic mode waits this long after a result for its verdict and for others that end with it, and at most this long for tries still running. */
 const AUTO_SETTLE = 6_000, AUTO_LONGEST = 180_000;
+/** How many ticked models the written try is NOT set on: none when its tab is on a batch of exactly those. */
+const unsetModels = (ticked?: string[], batch?: string[]) => { const key = (l: string[]) => l.map(m => m.trim().toLowerCase()).sort().join('|'); return !ticked?.length || (Array.isArray(batch) && key(batch) === key(ticked)) ? undefined : ticked.length; };
 const AUTO_TEXT = 'Look at what came back and prepare the next try.';
 const AUTO_RULE = '[Automatic mode: Mr Goose sent this message because the operator turned it on. Fill the next try in the Arena and stop there: the operator launches it. If a break was accepted, say so and stop.]';
 
@@ -62,7 +64,7 @@ type AgentSessions = Partial<Record<AgentId, string>>;
 const AGENTS: Record<AgentId, string> = { claude: 'Claude', opencode: 'OpenCode' };
 const sessionsOf = (c?: AgentConversation): AgentSessions => ({ claude: c?.claudeSessionId, opencode: c?.opencodeSessionId });
 const sessionIds = (s: AgentSessions) => ({ ...(s.claude ? { claudeSessionId: s.claude } : {}), ...(s.opencode ? { opencodeSessionId: s.opencode } : {}) });
-interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; sessions: AgentSessions; request: { agent: AgentId; id: string } | null; slug: string; /** tries written this turn whose "Filled" line is not in yet */ writing?: WrittenTry[]; /** how many target models the operator ticked, when several */ models?: number; saveTimer?: ReturnType<typeof setTimeout>; }
+interface LiveTurn { id: string; turn: string; /** messages the chat had when the turn began */ from: number; view: ViewItem[]; convo: ChatMsg[]; sessions: AgentSessions; request: { agent: AgentId; id: string } | null; slug: string; /** tries written this turn whose "Filled" line is not in yet */ writing?: WrittenTry[]; /** the target models the operator ticked, when several */ models?: string[]; saveTimer?: ReturnType<typeof setTimeout>; }
 
 /** Local, persistent conversations for the Mr Goose Organizer; only the active chat is sent to the model. */
 @Injectable({ providedIn: 'root' })
@@ -539,7 +541,7 @@ export class OrganizerChatStore {
     if (this.running().has(auto ?? this.activeId()) || this.uploading() || !text) return;
     const t = this.begin(auto);
     if (!auto) this.lastSend.set(t.id, { mode: 'direct', context });
-    t.models = context?.batch?.length || undefined;
+    t.models = context?.batch?.length ? context.batch : undefined;
     const results = this.takeResults(t); context = this.withResults(context, results);
     t.convo.push({ role: 'user', content: context?.prefix ? `${context.prefix}\n\n${text}` : text });
     this.edit(t, v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
@@ -572,7 +574,7 @@ export class OrganizerChatStore {
     if (!program) { this.toast.err(`${name} is available in the desktop app only`); return; }
     const t = this.begin(auto);
     if (!auto) this.lastSend.set(t.id, { mode: agent, context, model, effort });
-    t.models = context?.batch?.length || undefined;
+    t.models = context?.batch?.length ? context.batch : undefined;
     const results = this.takeResults(t); context = this.withResults(context, results);
     t.convo.push({ role: 'user', content: text });
     this.edit(t, v => [...v, context?.label ? { type: 'user', text, context: context.label } : { type: 'user', text }]);
@@ -605,7 +607,7 @@ export class OrganizerChatStore {
           // the Arena line only counts calls that worked: a refused arena_write must not read "Filled"
           const call = calls.get(e.id); if (!call) return;
           if (e.ok && e.batches) this.onBatchRead(t, e.batches);
-          if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena, unset: t.models });
+          if (e.ok) { tools.push(call.name); if (call.name === 'arena_write') writes.push({ title: call.label || undefined, ...e.arena, unset: unsetModels(t.models, e.arena?.batch) });
             else if (call.name === 'arena_target' && writes.length) writes[writes.length - 1].unset = undefined; }   // it sets the tab of the try just written
         }
         else if (e.type === 'tool') { const name = e.name.replace(/^mcp__.+?__/, ''); const label = e.detail?.title || '';
@@ -674,7 +676,7 @@ export class OrganizerChatStore {
       if (r?.ok && a.name === 'arena_response' && t) this.onBatchRead(t, r.result);
       if (r?.ok && a.name === 'arena_target' && t) this.edit(t, v => { const at = v.map(x => x.type === 'arena').lastIndexOf(true); return at >= t.from && v[at].unset ? v.map((x, i) => i === at ? { ...x, unset: undefined } : x) : v; });
       if (r?.ok && a.name === 'arena_write') { const w = r.result || {};   // the "Filled" line, with the try's code: it leads to its tab and gets its result
-        this.edit(t, v => [...v, this.filledLine({ unset: t?.models, title: typeof args.title === 'string' ? args.title : undefined, tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined, code: typeof w.tryCode === 'string' ? w.tryCode : undefined, copy: +(/·(\d+)$/.exec(String(w.tryTab ?? ''))?.[1] ?? 0) || undefined })]); }
+        this.edit(t, v => [...v, this.filledLine({ unset: unsetModels(t?.models, w.batch), title: typeof args.title === 'string' ? args.title : undefined, tryId: Number.isInteger(w.savedTry) ? w.savedTry : undefined, code: typeof w.tryCode === 'string' ? w.tryCode : undefined, copy: +(/·(\d+)$/.exec(String(w.tryTab ?? ''))?.[1] ?? 0) || undefined })]); }
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     else if ((a.name === 'env_open' || a.name === 'env_read' || a.name === 'env_click') && (window.mrgoose?.playwright as any)?.envOpen) {

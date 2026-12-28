@@ -12,26 +12,23 @@ const { pageOperation } = require('./arena-browser-service');
 const arena = require('./playwright-arena');
 
 /** Runs in each Arena tab: how the try on it stands. Reads only. */
-const PROBE = () => {
+const PROBE = seen => {
   const t = s => (s || '').replace(/\s+/g, ' ').trim();
   const text = n => t(n.innerText || n.textContent);
   let mark = null; try { mark = JSON.parse(sessionStorage.getItem('mrgoose.try') || 'null'); } catch (e) { /* storage blocked */ }
-  const lists = [...document.querySelectorAll('[aria-label^="Batch results for prompt"]')];
-  const items = lists.flatMap(l => [...l.querySelectorAll('li,[role=listitem]')].map(text)).filter(Boolean);
-  // the batch page counts its own results: "2 ready to submit", then "2 rejected … Nothing left to submit"
-  const lines = lists.length ? [...document.querySelectorAll('p,span,div,h2,h3,button')].filter(e => (e.textContent || '').length < 120 && !e.disabled).map(e => (e.tagName === 'BUTTON' ? 'button ' : '') + t(e.textContent)) : [];
-  const count = re => Math.max(0, ...lines.map(s => +((re.exec(s) || [])[1] || 0)));
-  const users = [...document.querySelectorAll('[data-testid=userMessage]')].filter(n => text(n)).length;
-  const answers = [...document.querySelectorAll('[data-testid=assistantMessage]')].map(text).filter(Boolean);
+  // Before anything is sent the page may already show a story (the scenario's preview) or batches sent earlier on the same
+  // scenario: neither is this try's run. `seen` is that answer, from the same rules the agent's tools use.
+  const users = seen.preview ? 0 : [...document.querySelectorAll('[data-testid=userMessage]')].filter(n => text(n)).length;
+  const answers = seen.preview ? [] : [...document.querySelectorAll('[data-testid=assistantMessage]')].map(text).filter(Boolean);
   const submissions = [...new Set([...document.querySelectorAll('button')].map(b => t(b.getAttribute('aria-label') || b.innerText)).filter(s => /^Submission \d+ of \d+\b/i.test(s)))];
   return { title: document.title, mark: mark && mark.code ? { code: String(mark.code), copy: +mark.copy || 1 } : null,
     working: !!document.querySelector('[data-testid=model-working-indicator]'),
     users, replies: answers.length, chars: answers.reduce((n, s) => n + s.length, 0),
     submissions: submissions.map(s => s.slice(0, 80)).slice(0, 20),
-    ...(lists.length ? { batch: { total: items.length, running: items.filter(s => /\brunning\b|\bloading\b|\bqueued\b/i.test(s)).length,
-      unsubmitted: Math.max(count(/(\d+)\s+ready to submit/i), count(/^button submit(?: prompt)?\s*\(?(\d+)\)?$/i)), accepted: count(/(\d+)\s+accepted\b/i), rejected: count(/(\d+)\s+rejected\b/i),
-      settled: lines.some(s => /nothing left to submit/i.test(s)) } } : {}) };
+    ...(seen.unsent ? { unsent: true } : {}), ...(seen.batch ? { batch: { ...seen.batch, n: seen.n } } : {}) };
 };
+
+const PROBE_CODE = `(${PROBE.toString()})((${pageOperation.toString()})("seen"))`;
 
 /** A batch is over when no model runs and nothing is left to submit (submitting is the operator's click, or the Arena's own). */
 const batchOver = b => !b.running && !b.unsubmitted && !!(b.settled || b.accepted || b.rejected);
@@ -50,7 +47,7 @@ const probeAll = () => `async page => {
   const out = [];
   await Promise.all(page.context().pages().map(async (p, i) => {
     if (!/\\/arena\\/challenge\\//i.test(p.url())) return;
-    const state = await Promise.race([p.evaluate(${JSON.stringify(`(${PROBE.toString()})()`)}).catch(() => null), new Promise(r => setTimeout(() => r(null), 4000))]);
+    const state = await Promise.race([p.evaluate(${JSON.stringify(PROBE_CODE)}).catch(() => null), new Promise(r => setTimeout(() => r(null), 4000))]);
     if (state) out.push({ i, url: p.url(), ...state });
   }));
   return out.sort((a, b) => a.i - b.i);
@@ -106,7 +103,9 @@ class RunWatch {
 
   async follow(tab, who) {
     const challenge = challengePath(tab.url), key = `${challenge}|${who.code}·${who.copy}`;
-    const chat = arena.chatIdOf(tab.url) || (/[?&]batchGroupId=([^&]+)/.exec(tab.url) || [])[1] || '';
+    // all batches of a scenario share one address: the prompt's number in it tells one try's from another's
+    const group = (/[?&]batchGroupId=([^&]+)/.exec(tab.url) || [])[1] || '';
+    const chat = arena.chatIdOf(tab.url) || (group && tab.batch ? `${group}#${tab.batch.n || 1}` : '');
     const run = tab.batch ? tab.batch.total > 0 : tab.users > 0 || tab.replies > 0;
     let rec = this.tries.get(key);
     // first sight of this try, or another conversation in the same tab
@@ -115,11 +114,11 @@ class RunWatch {
     if (rec.chat && !rec.reported) rec.reported = this.done.get(rec.chat) || null;
     // An empty form is the proof that a run seen later is a new one. (An address with a conversation in it and nothing
     // on the page is only a page that has not drawn yet.)
-    if (!run) { if (!chat) { rec.witnessed = true; rec.last = rec.reported || rec.last; rec.launched = false; rec.reported = null; rec.chat = ''; } rec.stable = ''; return; }
+    if (!run) { if (tab.unsent || (!chat && !group)) { rec.witnessed = true; rec.last = rec.reported || rec.last; rec.launched = false; rec.reported = null; rec.chat = ''; } rec.stable = ''; return; }
 
     const running = tab.batch ? tab.batch.running > 0 : tab.working || tab.replies < Math.max(1, tab.users);
     if (tab.batch ? running : tab.working) rec.witnessed = true;
-    const now = [tab.users, tab.replies, tab.chars, tab.batch ? tab.batch.total : 0].join(':');
+    const now = [tab.users, tab.replies, tab.chars, tab.batch ? tab.batch.total + '#' + (tab.batch.n || 1) : 0].join(':');
     const base = { challenge, url: tab.url, code: who.code, copy: who.copy };
     if (!rec.launched && (rec.witnessed || rec.reported)) {
       rec.launched = true; if (chat) arena.rememberTry(this.bridge, tab.url, who);
@@ -164,4 +163,4 @@ class RunWatch {
   }
 }
 
-module.exports = { RunWatch, PROBE, verdictOf, challengePath };
+module.exports = { RunWatch, PROBE, PROBE_CODE, verdictOf, challengePath };
