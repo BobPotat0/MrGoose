@@ -22,7 +22,8 @@ The point is to get more attempts in per hour, and better ones. An agent pointed
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-win-x64-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows-b6f23d?style=for-the-badge" alt="Download for Windows"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-b6f23d?style=for-the-badge" alt="Download for macOS, Apple silicon"></a>
   <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-mac-x64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(Intel)-b6f23d?style=for-the-badge" alt="Download for macOS, Intel"></a>
-  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
+  <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-linux-x64.AppImage"><img src="https://img.shields.io/badge/Download-Linux-b6f23d?style=for-the-badge" alt="Download for Linux, AppImage"></a>
+  <br><sub>Windows 10/11 · macOS on M1 or newer (Apple silicon) or Intel · Linux x64 (AppImage, or <a href="https://github.com/BobPotat0/MrGoose/releases/latest/download/MrGoose-1.2.0-linux-x64.deb">.deb</a>) · <a href="https://github.com/BobPotat0/MrGoose/releases">all releases</a></sub>
 </p>
 
 ## Features
