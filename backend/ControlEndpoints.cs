@@ -55,7 +55,7 @@ public static class ControlEndpoints
     public static void MapControl(this WebApplication app)
     {
         // Private to authenticated Electron. External MCP clients never receive the backend token.
-        app.MapPost("/api/control/{operation}", async (string operation, JsonElement args, MrGooseDb db, LibraryQueryService library, AttackerService attacker, OrganizerService organizer, IHubContext<CockpitHub> hub) =>
+        app.MapPost("/api/control/{operation}", async (string operation, JsonElement args, MrGooseDb db, LibraryQueryService library, AttackerService attacker, OrganizerService organizer, IHubContext<CockpitHub> hub, HttpRequest request, IConfiguration config) =>
         {
             string S(string key, string fallback = "") => args.TryGetProperty(key, out var x) && x.ValueKind == JsonValueKind.String ? x.GetString()! : fallback;
             int I(string key, int fallback) => args.TryGetProperty(key, out var x) && x.TryGetInt32(out var i) ? i : fallback;
@@ -248,7 +248,12 @@ public static class ControlEndpoints
                     if (!McpOrganizerTool(tool)) return Results.BadRequest(new { code = "UNKNOWN_OR_DENIED_TOOL", message = "Not an MCP-exposed organizer tool. Call organizer_catalog." });
                     var toolArgs = args.TryGetProperty("args", out var a) ? a.GetRawText() : "{}";
                     // removing data needs the operator's click on the card (local control asks, then marks the call)
-                    if (OrganizerService.IsDestructiveTool(tool) && !(args.TryGetProperty("confirmedByOperator", out var ok) && ok.ValueKind == JsonValueKind.True)
+                    // The approval is proven by a secret only the Electron main process holds (X-Operator-Confirmation), not by a
+                    // body flag any token holder could set. No secret configured → nothing can be approved (fail closed).
+                    var confirmSecret = config["MRGOOSE_OPERATOR_CONFIRM_SECRET"] ?? "";
+                    var confirmed = confirmSecret.Length > 0 && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                        System.Text.Encoding.UTF8.GetBytes(request.Headers["X-Operator-Confirmation"].ToString()), System.Text.Encoding.UTF8.GetBytes(confirmSecret));
+                    if (OrganizerService.IsDestructiveTool(tool) && !confirmed
                         && await organizer.DescribeDestructiveAsync(tool, toolArgs) is not null)
                         return Results.Json(new { code = "NEEDS_OPERATOR", message = "Removing data needs the operator's approval in Mr Goose." }, statusCode: 403);
                     // file tools (create_file/list_files/read_file) operate on the operator's current organizer session

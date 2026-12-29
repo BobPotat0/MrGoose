@@ -35,6 +35,9 @@ let RENDERER_URL = process.env.MRGOOSE_RENDERER_URL || 'http://localhost:4200';
 if (new URL(BACKEND_URL).hostname !== '127.0.0.1' || new URL(RENDERER_URL).hostname !== 'localhost' && new URL(RENDERER_URL).hostname !== '127.0.0.1') throw new Error('MrGoose services must use local addresses');
 const { randomBytes, randomUUID } = require('node:crypto');
 const backendToken = randomBytes(32).toString('hex');
+// Proves a destructive organizer call was approved by the operator's click. Held only by this process and the backend
+// (never exposed to the renderer), so a caller holding just backendToken cannot mint an approval.
+const operatorConfirmSecret = randomBytes(32).toString('hex');
 const instanceId = randomUUID();
 
 let backend = null;
@@ -74,7 +77,7 @@ let keyEncryptionKey;
 function startBackend() {
   backend = spawn(backendExePath(), ['--urls', BACKEND_URL], { cwd: runtime.backendDirectory, stdio: 'inherit', windowsHide: true, env: { ...process.env,
     MRGOOSE_DB_PATH: runtime.database, MRGOOSE_KEY_ENCRYPTION_KEY: keyEncryptionKey || '', MRGOOSE_APP_VERSION: app.isPackaged ? app.getVersion() : '',
-    MRGOOSE_CONTROL_TOKEN: backendToken, MRGOOSE_INSTANCE_ID: instanceId, MRGOOSE_RENDERER_ORIGIN: new URL(RENDERER_URL).origin } });
+    MRGOOSE_CONTROL_TOKEN: backendToken, MRGOOSE_OPERATOR_CONFIRM_SECRET: operatorConfirmSecret, MRGOOSE_INSTANCE_ID: instanceId, MRGOOSE_RENDERER_ORIGIN: new URL(RENDERER_URL).origin } });
   backend.on('error', (err) =>
     console.error('[mrgoose] backend failed to start:', err.message,
       app.isPackaged ? '\n  Reinstall MrGoose or check its local logs.' : '\n  Build it first: dotnet build backend/MrGoose.Backend.csproj -c Debug'));
@@ -271,7 +274,8 @@ async function startControl() {
     binding: () => arenaBinding,
     data: async (operation, args) => {
       const response = await fetch(BACKEND_URL + '/api/control/' + operation, { method: 'POST',
-        headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json' }, body: JSON.stringify(args),
+        headers: { Authorization: 'Bearer ' + backendToken, 'Content-Type': 'application/json',
+          ...(args && args.confirmedByOperator === true ? { 'X-Operator-Confirmation': operatorConfirmSecret } : {}) }, body: JSON.stringify(args),
         signal: AbortSignal.timeout(operation === 'arena_scan_save' ? 60000 : 10000) });   // a whole challenge (every wave) is a large save
       const value = await response.json();
       if (!response.ok) throw Object.assign(new Error(value.message || value.code || 'BACKEND_ERROR'), { code: value.code || 'BACKEND_ERROR' });
