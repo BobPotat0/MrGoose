@@ -92,6 +92,27 @@ public static class KeyStore
     public static bool IsCustomBase(string? baseUrl) => !string.IsNullOrWhiteSpace(baseUrl)
         && !baseUrl.Trim().TrimEnd('/').Equals(OpenRouterBase, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Validate an operator-entered gateway base URL before the API key is ever sent to it. Requires an absolute
+    /// https URL (plain http only for a loopback gateway), no embedded credentials, query or fragment, and refuses
+    /// link-local / cloud-metadata addresses. Returns the normalized URL (no trailing slash).</summary>
+    public static bool TryNormalizeBaseUrl(string entered, out string normalized, out string error)
+    {
+        normalized = ""; error = "";
+        if (!Uri.TryCreate(entered.Trim(), UriKind.Absolute, out var uri)) { error = "base URL must be an absolute URL"; return false; }
+        if (!string.IsNullOrEmpty(uri.UserInfo)) { error = "base URL must not contain credentials"; return false; }
+        if (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)) { error = "base URL must not contain a query or fragment"; return false; }
+        var loopback = uri.IsLoopback;
+        if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && loopback)) { error = "base URL must use https (http is allowed only for localhost)"; return false; }
+        if (System.Net.IPAddress.TryParse(uri.IdnHost, out var ip))
+        {
+            var b = ip.GetAddressBytes();
+            var linkLocal = ip.IsIPv6LinkLocal || (b.Length == 4 && b[0] == 169 && b[1] == 254);   // includes 169.254.169.254 metadata
+            if (linkLocal || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any)) { error = "base URL host is not allowed"; return false; }
+        }
+        normalized = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+        return true;
+    }
+
     public record ResolvedKey(string Key, string BaseUrl);
 
     /// <summary>Resolve the API key + gateway a role should use. provider: "" → the active key as-is;

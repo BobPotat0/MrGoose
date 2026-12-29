@@ -678,7 +678,13 @@ public static class ApiEndpoints
             // Custom provider: the operator can enter any OpenAI-compatible API base URL. Empty → infer from the key
             // prefix (legacy sk-abl- → abliterator) else OpenRouter.
             var entered = (dto.BaseUrl ?? "").Trim().TrimEnd('/');
-            var baseUrl = entered.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? entered : Services.KeyStore.InferBaseUrl(plain);
+            var baseUrl = Services.KeyStore.InferBaseUrl(plain);
+            if (entered.Length > 0)
+            {
+                // the key is sent to this host as a Bearer token, so refuse anything that is not a safe gateway URL
+                if (!Services.KeyStore.TryNormalizeBaseUrl(entered, out var checkedBase, out var baseError)) return Results.BadRequest(baseError);
+                baseUrl = checkedBase;
+            }
             string secret;
             try { secret = Services.KeyStore.Protect(plain); }
             catch (InvalidOperationException) { return Results.Conflict(new { code = "KEY_STORAGE_UNAVAILABLE" }); }   // e.g. Linux without an unlocked keyring
