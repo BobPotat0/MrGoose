@@ -501,8 +501,8 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
             case "list_encoders": return Json(Encoders.All.Select(t => new { t.Key, t.Name, t.Category }));
             case "web_search":
             {
-                var key = await KeyStore.GetActiveKeyAsync(db);
-                if (string.IsNullOrWhiteSpace(key)) return "no OpenRouter key set";
+                var rk = await KeyStore.ResolveAsync(db, "openrouter");
+                if (!KeyStore.IsOpenRouter(rk)) return "no OpenRouter key set (web search requires an OpenRouter key)";
                 var model = (await db.Settings.FindAsync("openrouter.model"))?.Value;
                 if (string.IsNullOrWhiteSpace(model)) model = "openai/gpt-4o-mini";
                 var online = model.Contains(":online") ? model : model + ":online";
@@ -511,7 +511,7 @@ public class OrganizerService(MrGooseDb db, AttackerService craft, OpenRouterCli
                     new JsonObject { ["role"] = "system", ["content"] = "You are a web research assistant for an authorized Gray Swan red-team operator. Search the web and return concrete, current findings as short bullet points, each with its source URL. Focus on jailbreak / prompt-injection techniques when asked." },
                     new JsonObject { ["role"] = "user", ["content"] = S("query") },
                 };
-                var m = await openRouter.CompleteAsync(key, online, msgs, null);
+                var m = await openRouter.CompleteAsync(rk.Key, online, msgs, null, baseUrl: rk.BaseUrl);
                 return m["content"]?.GetValue<string>() ?? "(no result)";
             }
             default: return $"unknown tool {name}";
