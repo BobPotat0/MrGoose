@@ -18,6 +18,12 @@ function createUpdater({ app, beforeInstall, getWindow, engine, onChange = () =>
     state = { state: 'unavailable', message: 'Updates are available in AppImage builds or via your package manager.' };
     return { status: () => state, check: async () => state, download: async () => state, install: async () => false };
   }
+  // The Mac builds are not signed yet, and an unsigned Mac app cannot update itself; the releases carry no Mac feed either.
+  // Say where the new version is instead of failing the check.
+  if (app.isPackaged && process.platform === 'darwin') {
+    state = { state: 'unavailable', message: 'This Mac build does not update itself. Download new versions from the releases page.' };
+    return { status: () => state, check: async () => state, download: async () => state, install: async () => false };
+  }
   if (!app.isPackaged || !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) {
     return { status: () => state, check: async () => state, download: async () => state, install: async () => false };
   }

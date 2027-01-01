@@ -62,6 +62,8 @@ Mr Goose is meant for authorized red-teaming on Gray Swan Arena.
 xattr -dr com.apple.quarantine /Applications/MrGoose.app
 ```
 
+Because the app isn't signed, macOS also asks for your login keychain password when Mr Goose starts: the key that protects your saved API keys is kept there. On macOS 27 it asks on every start, and **Always Allow** does not stop it for an unsigned build. The app waits at "Getting things ready…" until you answer.
+
 **Linux (x64).** Use either package:
 
 - **AppImage:** `chmod +x MrGoose-<version>-linux-x64.AppImage && ./MrGoose-<version>-linux-x64.AppImage` (bundles the static AppImage runtime so FUSE 3 and FUSE 2 both work out of the box without `libfuse2`; Chromium's sandbox is turned off only on systems that block it, such as Ubuntu 24.04+; use `APPIMAGE_EXTRACT_AND_RUN=1` in FUSE-less containers).
@@ -112,6 +114,7 @@ Mr Goose can also be driven by an external agent such as Claude Desktop. With th
 | | Where |
 | --- | --- |
 | Installed app (Windows) | `%APPDATA%\MrGoose` |
+| Installed app (macOS) | `~/Library/Application Support/MrGoose` |
 | Installed app (Linux) | `~/.config/MrGoose` (`$XDG_CONFIG_HOME/MrGoose`) |
 | Running from source | `data/` in the checkout |
 
