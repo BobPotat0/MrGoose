@@ -168,6 +168,18 @@ public static class ControlEndpoints
                     var history = await TryLog.HistoryAsync(db, S("challengeSlug"), S("objective"), S("verdict"));
                     return history is null ? Results.NotFound(new { code = "CHALLENGE_NOT_FOUND" }) : Results.Ok(history);
                 }
+                // short codes for scenarios that have none: local control asks here on a call's way in and on its answer's way out
+                if (operation == "scenario_codes")
+                {
+                    var codes = await ScenarioCodes.LoadAsync(db, S("slug") is { Length: > 0 } inPlay ? inPlay : null);
+                    if (codes is null) return Results.Ok(new { on = false });
+                    if (args.TryGetProperty("text", out _)) return Results.Ok(new { on = true, text = S("as") == "prompt" ? codes.PromptOut(S("text")) : codes.TextOut(S("text")) });
+                    var call = args.TryGetProperty("args", out var given) ? JsonNode.Parse(given.GetRawText()) as JsonObject : null;
+                    if (!args.TryGetProperty("value", out var answer)) { if (call is not null) codes.ArgsIn(S("tool"), call); return Results.Ok(new { on = true, args = call }); }
+                    var value = JsonNode.Parse(answer.GetRawText());
+                    if (value is not null) codes.ResultOut(S("tool"), call, value);
+                    return Results.Ok(new { on = true, value });
+                }
                 if (operation == "challenge_sheet")
                 {
                     var sheet = await ChallengeSheet.BuildAsync(db, S("challengeSlug"), S("objective"));

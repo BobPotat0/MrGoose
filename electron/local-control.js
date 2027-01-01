@@ -171,7 +171,7 @@ class LocalControl {
         const envelope = JSON.parse(body);
         if (!envelope || Object.keys(envelope).some(k => !['operation', 'args', 'turn'].includes(k))) fail('INVALID_ARGUMENT');
         if (envelope.turn !== undefined && (typeof envelope.turn !== 'string' || !/^[\w-]{1,80}$/.test(envelope.turn))) fail('INVALID_ARGUMENT');
-        const value = await this.execute(client, envelope.operation, envelope.args, envelope.turn);
+        const value = await this.executeForAssistant(client, envelope.operation, envelope.args, envelope.turn);
         res.end(JSON.stringify({ ok: true, value }));
       } catch (error) {
         if (!error.code) this.onError(error);
@@ -447,6 +447,36 @@ class LocalControl {
       : answer === 'expired' ? 'The operator did not answer within 10 minutes. Nothing was removed.'
       : 'The operator chose to keep it. Nothing was removed; do not ask again unless they bring it up.');
     return this.data('organizer_run', { ...args, confirmedByOperator: true });
+  }
+
+  /** Short codes for scenarios that have none (backend/Services/ScenarioCodes.cs, off unless the operator turns it on):
+   *  asks the backend to translate one thing for the challenge in play. Null: the setting is off, nothing is translated. */
+  async scenarioCodes(slug, what) {
+    const r = await this.data('scenario_codes', { slug: typeof slug === 'string' ? slug : '', ...what });
+    return r && r.on ? r : null;
+  }
+  /** A call that comes from an assistant. With short codes on it may name a scenario by its code, and the answer and any
+   *  error name scenarios by theirs. The app's own calls (executeDesktop) are for the operator's screens and skip this. */
+  async executeForAssistant(client, operation, args, turnId) {
+    const turn = (this.turns && this.turns.get(turnId)) || null;
+    const slug = args?.challengeSlug || this.turnContext.run(turn, () => this.binding())?.slug;
+    const given = await this.scenarioCodes(slug, { tool: String(operation), args }).catch(error => { this.onError(error); return null; });
+    if (!given) return this.execute(client, operation, args, turnId);
+    let value;
+    try { value = await this.execute(client, operation, given.args ?? args, turnId); }
+    catch (error) {
+      if (!error.code) throw error;
+      const said = await this.scenarioCodes(slug, { text: String(error.message || '') });
+      throw new ControlError(error.code, said ? said.text : error.message);
+    }
+    const shown = await this.scenarioCodes(slug, { tool: operation, args: given.args ?? args, value: value ?? null });
+    return shown ? shown.value : value;
+  }
+  /** A chat message on its way to an agent program: codes in the lines the app adds above what the operator typed. */
+  async promptForAssistant(prompt, slug) {
+    if (typeof prompt !== 'string' || !prompt) return prompt;
+    const said = await this.scenarioCodes(slug || this.binding()?.slug, { as: 'prompt', text: prompt }).catch(error => { this.onError(error); return null; });
+    return said ? said.text : prompt;
   }
 
   /** One call. Inside a chat's turn it sees that chat's challenge, and anything that drives Chrome waits for its turn
