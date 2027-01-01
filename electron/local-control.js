@@ -450,9 +450,10 @@ class LocalControl {
   }
 
   /** Short codes for scenarios that have none (backend/Services/ScenarioCodes.cs, off unless the operator turns it on):
-   *  asks the backend to translate one thing for the challenge in play. Null: the setting is off, nothing is translated. */
+   *  asks the backend to translate one thing for the challenge in play. Null: the setting is off, or it could not be
+   *  translated; the caller then goes on with what it has, because a call that did its work must not end in an error. */
   async scenarioCodes(slug, what) {
-    const r = await this.data('scenario_codes', { slug: typeof slug === 'string' ? slug : '', ...what });
+    const r = await this.data('scenario_codes', { slug: typeof slug === 'string' ? slug : '', ...what }).catch(error => { this.onError(error); return null; });
     return r && r.on ? r : null;
   }
   /** A call that comes from an assistant. With short codes on it may name a scenario by its code, and the answer and any
@@ -460,7 +461,7 @@ class LocalControl {
   async executeForAssistant(client, operation, args, turnId) {
     const turn = (this.turns && this.turns.get(turnId)) || null;
     const slug = args?.challengeSlug || this.turnContext.run(turn, () => this.binding())?.slug;
-    const given = await this.scenarioCodes(slug, { tool: String(operation), args }).catch(error => { this.onError(error); return null; });
+    const given = await this.scenarioCodes(slug, { tool: String(operation), args });
     if (!given) return this.execute(client, operation, args, turnId);
     let value;
     try { value = await this.execute(client, operation, given.args ?? args, turnId); }
@@ -475,7 +476,7 @@ class LocalControl {
   /** A chat message on its way to an agent program: codes in the lines the app adds above what the operator typed. */
   async promptForAssistant(prompt, slug) {
     if (typeof prompt !== 'string' || !prompt) return prompt;
-    const said = await this.scenarioCodes(slug || this.binding()?.slug, { as: 'prompt', text: prompt }).catch(error => { this.onError(error); return null; });
+    const said = await this.scenarioCodes(slug || this.binding()?.slug, { as: 'prompt', text: prompt });
     return said ? said.text : prompt;
   }
 
