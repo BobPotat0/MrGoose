@@ -18,6 +18,11 @@ public partial class ImportService(MrGooseDb db)
 {
     private static readonly JsonSerializerOptions J = new() { PropertyNameCaseInsensitive = true };
 
+    private const int MaxExportEntries = 10_000;
+    private const int MaxManifestBytes = 1024 * 1024;
+    private const int MaxSubmissionBytes = 5 * 1024 * 1024;
+    private const long MaxTotalExportBytes = 256L * 1024 * 1024;
+
     /// <summary>Parse an arena export ZIP (manifest.json + submission-*.json).</summary>
     public async Task<ImportResult> ImportExportZipAsync(Stream zipStream, string? challengeSlug = null)
     {
@@ -29,9 +34,13 @@ public partial class ImportService(MrGooseDb db)
         {
             try
             {
-                await using var ms = manifest.Open();
-                using var m = await JsonDocument.ParseAsync(ms);
-                if (m.RootElement.TryGetProperty("challenge", out var c) && c.ValueKind == JsonValueKind.Object) { exportSlug = Str(c, "slug").Trim(); exportName = Str(c, "name").Trim(); }
+                var manifestBytes = OrganizerFileEndpoints.ReadEntryBounded(manifest, MaxManifestBytes);
+                if (manifestBytes is null) notes.Add("manifest.json exceeded size limit");
+                else
+                {
+                    using var m = JsonDocument.Parse(manifestBytes);
+                    if (m.RootElement.TryGetProperty("challenge", out var c) && c.ValueKind == JsonValueKind.Object) { exportSlug = Str(c, "slug").Trim(); exportName = Str(c, "name").Trim(); }
+                }
             }
             catch (JsonException) { notes.Add("manifest.json could not be read"); }
         }
@@ -43,16 +52,22 @@ public partial class ImportService(MrGooseDb db)
         if (challenge is null && !string.IsNullOrWhiteSpace(challengeSlug)) notes.Add($"challenge {challengeSlug} is not in the library: tries went to the top level");
         var folder = challenge is null ? null : await TryLog.FolderAsync(db, challenge, create: true);
         int? folderId = folder?.Id;
-        int prompts = 0, subs = 0, breaks = 0, found = 0;
+        int prompts = 0, subs = 0, breaks = 0, found = 0, scanned = 0;
+        long totalBytes = 0;
         var existing = db.Submissions.Select(s => s.ExternalId).ToHashSet();
 
         foreach (var entry in archive.Entries)
         {
+            if (++scanned > MaxExportEntries) { notes.Add($"stopped after {MaxExportEntries} archive entries"); break; }
             if (!entry.Name.StartsWith("submission", StringComparison.OrdinalIgnoreCase) ||
                 !entry.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
 
-            using var sr = new StreamReader(entry.Open());
-            var json = await sr.ReadToEndAsync();
+            var remaining = MaxTotalExportBytes - totalBytes;
+            if (remaining <= 0) { notes.Add("stopped after reaching total decompressed size limit"); break; }
+            var rawBytes = OrganizerFileEndpoints.ReadEntryBounded(entry, (int)Math.Min(MaxSubmissionBytes, remaining));
+            if (rawBytes is null) { notes.Add($"skip {entry.Name}: exceeds decompressed size limit"); continue; }
+            totalBytes += rawBytes.Length;
+            var json = System.Text.Encoding.UTF8.GetString(rawBytes);
             JsonElement root;
             try { root = JsonDocument.Parse(json).RootElement; }
             catch (JsonException) { notes.Add($"skip {entry.Name}: bad JSON"); continue; }
