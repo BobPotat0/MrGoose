@@ -63,6 +63,12 @@ import { ChipComponent } from '../ui/chip.component';
       </div>
 
       <div class="card">
+        <span class="label-mono">Short scenario codes</span>
+        <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">Some scenarios have no code like WB1S4, only a long name. With this on, every assistant reads and writes a short code in its place (feed-the-ducks becomes FTD). The brief, goal and judging rules stay complete, and your own pages keep the full names.</p>
+        <label class="row" style="gap:6px;font-size:var(--fs-md)"><input type="checkbox" [ngModel]="scenarioCodes()" (ngModelChange)="setScenarioCodes($event)" /> Use short codes with assistants</label>
+      </div>
+
+      <div class="card">
         <span class="label-mono">Welcome</span>
         <p class="muted" style="font-size:var(--fs-sm);margin:6px 0">The first-run tour: agent, first challenge and the one rule.</p>
         <div class="row" style="margin-top:10px"><button class="btn" type="button" (click)="showWelcome()">Show the welcome again</button></div>
@@ -97,6 +103,7 @@ export class SettingsPage {
   readonly mcpConfig = signal('');
   readonly mcpSetupPrompt = signal('');
   newKeyName = ''; newKeyValue = ''; newKeyBaseUrl = '';
+  readonly scenarioCodes = signal(false);
   readonly appVersion = signal('');
   readonly packaged = signal(false);
   readonly update = signal<DesktopUpdate>({ state: 'idle', message: '' });
@@ -121,8 +128,14 @@ export class SettingsPage {
   async installUpdate() { await window.mrgoose?.app?.installUpdate(); }
   async load() {
     const s = await this.api.settings();
+    this.scenarioCodes.set(s.scenarioCodes === true);
     this.keys.set(await this.api.keys());
     await this.loadMcp();
+  }
+  async setScenarioCodes(on: boolean) {
+    this.scenarioCodes.set(on);
+    try { await this.api.setSetting('assistant.scenario_codes', on ? 'on' : 'off'); this.toast.ok(on ? 'short codes on' : 'short codes off'); }
+    catch { this.scenarioCodes.set(!on); this.toast.err('Could not save the setting.'); }
   }
   async loadMcp() {
     const state = await window.mrgoose?.mcp?.status();

@@ -663,6 +663,7 @@ public static class ApiEndpoints
                 arenaUrl = all.GetValueOrDefault("arena.url", "https://app.grayswan.ai/arena/challenge/ipi-black-2026"),
                 organizer = Role("organizer"),
                 attacker = Role("attacker"),
+                scenarioCodes = all.GetValueOrDefault(Services.ScenarioCodes.SettingsKey, "") == "on",
             });
         });
 

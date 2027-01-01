@@ -123,7 +123,7 @@ function registerBridge() {
       onTurnStart: (turnId, turn) => chromeTurnsNow().begin(turnId, turn), onTurnEnd: turnId => chromeTurnsNow().end(turnId),
       emit: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`mrgoose:${id}:event`, event); } });
     handle(`mrgoose:${id}:status`, options => bridge.status(options));
-    handle(`mrgoose:${id}:send`, request => bridge.send(request));
+    handle(`mrgoose:${id}:send`, async request => bridge.send(control && request ? { ...request, prompt: await control.promptForAssistant(request.prompt, request.chat?.challenge?.slug) } : request));
     handle(`mrgoose:${id}:cancel`, ({ requestId }) => bridge.cancel(requestId));
     handle(`mrgoose:${id}:setup`, ({ kind }) => bridge.openSetup(kind));
     // The operator points Mr Goose at their own install (e.g. a portable one) with a file picker.

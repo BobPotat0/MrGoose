@@ -165,7 +165,9 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
         var system = await OrganizerService.BuildSystemAsync(db);
         if (browserJson is not null) system += "\n\n" + BrowserBrief;
         var msgs = new List<JsonNode> { Msg("system", system) };
-        foreach (var m in messages) msgs.Add(Msg(m.Role, m.Content));
+        // with short scenario codes on, the model reads and writes codes; everything on this side keeps the Arena's ids
+        var codes = await ScenarioCodes.LoadAsync(db, messages.Select(m => ScenarioCodes.ChallengeIn(m.Role == "user" ? m.Content : null)).LastOrDefault(s => s is not null));
+        foreach (var m in messages) msgs.Add(Msg(m.Role, m.Role == "user" && codes is not null ? codes.PromptOut(m.Content) : m.Content));
 
         try
         {
@@ -183,6 +185,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                     var id = tc?["id"]?.GetValue<string>() ?? "";
                     var name = tc?["function"]?["name"]?.GetValue<string>() ?? "";
                     var args = tc?["function"]?["arguments"]?.GetValue<string>() ?? "{}";
+                    args = codes?.ArgsIn(name, args) ?? args;
                     await Clients.Caller.SendAsync(Ev("organizerTool"), new { name, args });
                     string result;
                     // a tool that removes data runs only after the operator clicks Delete on the card
@@ -210,7 +213,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                     }
                     if (name == "open_in_view" && JsonNode.Parse(result) is JsonObject opened && opened["kind"] is not null && opened["id"] is not null)
                         await Clients.Caller.SendAsync("organizerOpen", new { kind = opened["kind"]!.GetValue<string>(), id = opened["id"]!.GetValue<string>(), sessionId });
-                    msgs.Add(ToolMsg(id, name, result));
+                    msgs.Add(ToolMsg(id, name, codes?.ResultOut(name, args, result) ?? result));
                 }
             }
             await Clients.Caller.SendAsync(Ev("organizerDone"), new { ok = true });
@@ -383,7 +386,8 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                 : req.SystemPrompt;
             if (browserJson is not null) system += "\n\n" + BrowserBrief;
             var messages = new List<JsonNode> { Msg("system", system) };
-            foreach (var m in req.Messages) messages.Add(Msg(m.Role, m.Content));
+            var codes = await ScenarioCodes.LoadAsync(db, req.Slug);   // as in OrganizerChat
+            foreach (var m in req.Messages) messages.Add(Msg(m.Role, m.Role == "user" && codes is not null ? codes.PromptOut(m.Content) : m.Content));
             var tools = MergeBrowser(AttackerService.BuildTools(), browserJson);
             for (var round = 0; round < MaxRounds; round++)
             {
@@ -408,6 +412,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                     var id = tc?["id"]?.GetValue<string>() ?? "";
                     var name = tc?["function"]?["name"]?.GetValue<string>() ?? "";
                     var args = tc?["function"]?["arguments"]?.GetValue<string>() ?? "{}";
+                    args = codes?.ArgsIn(name, args) ?? args;
                     await Clients.Caller.SendAsync("attackerTool", new { requestId = req.RequestId, name, args }, ct);
                     ct.ThrowIfCancellationRequested();
                     // Arena tools drive the live Arena in the operator's app (Bridge-B: reuse the organizer's page-action
@@ -416,7 +421,7 @@ public sealed class CockpitHub(MrGooseDb db, OpenRouterClient openRouter, Attack
                     var result = (name.StartsWith("browser_", StringComparison.Ordinal) || AttackerService.ArenaTools.Contains(name))
                         ? await MediatePageToolAsync(name, args)
                         : await craft.ExecuteToolAsync(req.ModelName, req.ScenarioCode, name, args, req.Slug);
-                    messages.Add(ToolMsg(id, name, result));
+                    messages.Add(ToolMsg(id, name, codes?.ResultOut(name, args, result) ?? result));
                 }
             }
             ct.ThrowIfCancellationRequested();

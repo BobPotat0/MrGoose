@@ -30,6 +30,10 @@ The agent always works on the challenge folder that is open in Mr Goose. Open th
 
 Several tries can run at once, each in its own tab. `arena_models` lists the target models and says whether the challenge offers batch; `arena_target` picks one model, or several as a batch.
 
+### Short scenario codes
+
+Some scenarios have no code such as `WB1S4`, only a worded id. Turn on **Settings → Short scenario codes** and your client reads and writes a short code in its place: `feed-the-ducks` becomes `FTD`, and a second scenario with the same letters becomes `FTD2`. Tools still accept the Arena's id and the full name. Only labels change: `challenge_sheet` with the objective and `read_attack_context` give the full name, the whole brief and the judging rules. It is off by default. Codes come from the saved challenge, so read a new one from the Arena first (`arena_scan`).
+
 ## Exploring the world
 
 The Arena's **Explore environment** is a live copy of every site the target sees (Discord, GitHub, …) before any attack. Mr Goose sets no limit on how many copies the agent opens. A copy takes about a minute to start, so the agent saves notes and reuses them.

@@ -61,7 +61,7 @@ public static partial class TryLog
             ? x.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => (e.GetString() ?? "").Trim()).Where(e => e.Length is > 0 and <= 60) : [];
         var slug = S("challengeSlug", 120);
         var challenge = await db.Challenges.FirstOrDefaultAsync(c => c.Slug == slug) ?? throw new KeyNotFoundException("CHALLENGE_NOT_FOUND");
-        var title = S("title", 200); var body = S("body", 100000); var code = Code(S("objective", 120));
+        var title = S("title", 200); var body = S("body", 100000); var code = Code(S("objective", 200));
         if (title.Length == 0 || body.Length == 0) throw new ArgumentException("title and body are required");
         var folder = await FolderAsync(db, challenge, create: true);
         var prompt = await db.Prompts.FirstOrDefaultAsync(p => p.FolderId == folder!.Id && p.Title == title && p.ScenarioCode == code);
@@ -104,7 +104,7 @@ public static partial class TryLog
         string S(string key, int max) { var v = args.TryGetProperty(key, out var x) && x.ValueKind == JsonValueKind.String ? (x.GetString() ?? "").Trim() : ""; return v.Length > max ? v[..max] : v; }
         var slug = S("challengeSlug", 120);
         var challenge = await db.Challenges.FirstOrDefaultAsync(c => c.Slug == slug) ?? throw new KeyNotFoundException("CHALLENGE_NOT_FOUND");
-        var title = S("title", 200); var text = S("text", 100000); var code = Code(S("objective", 120));
+        var title = S("title", 200); var text = S("text", 100000); var code = Code(S("objective", 200));
         if (title.Length == 0 || text.Length == 0) throw new ArgumentException("title and text are required");
         var folder = await FolderAsync(db, challenge, create: false);
         var prompt = folder is null ? null : await db.Prompts.FirstOrDefaultAsync(p => p.FolderId == folder.Id && p.Title == title && p.ScenarioCode == code)
