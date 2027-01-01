@@ -280,8 +280,19 @@ async function startControl() {
   await candidate.start();
   // some Linux desktops have no tray: the app works without it
   try {
-    const { Tray, Menu } = require('electron');
-    const created = new Tray(path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
+    const { Tray, Menu, nativeImage } = require('electron');
+    let icon = path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+    if (process.platform === 'darwin') {
+      // The macOS menu bar draws an image at its own size, so the 512 px icon fills half the bar. Hand it 18 pt,
+      // with a second copy at twice the pixels for Retina screens.
+      const full = nativeImage.createFromPath(icon), small = nativeImage.createEmpty();
+      for (const scaleFactor of [1, 2]) {
+        const side = 18 * scaleFactor;
+        small.addRepresentation({ scaleFactor, width: side, height: side, buffer: full.resize({ width: side, height: side, quality: 'best' }).toPNG() });
+      }
+      if (!small.isEmpty()) icon = small;
+    }
+    const created = new Tray(icon);
     created.setToolTip('MrGoose — running');
     const show = () => { void showCockpit().catch(error => console.error('[mrgoose] workspace:', error.message)); };
     created.setContextMenu(Menu.buildFromTemplate([{ label: 'Show workspace', click: show }, { label: 'Show Arena', click: () => void showArena() }, { type: 'separator' }, { label: 'Quit MrGoose', click: () => app.quit() }]));
