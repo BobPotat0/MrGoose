@@ -27,7 +27,12 @@ public sealed partial class ScenarioCodes
     /// <summary>The lines the app itself writes above the operator's message (context.store.ts, workbench.ts).</summary>
     [GeneratedRegex(@"^(?:\[Operator context: |You are the Gray Swan attacker for challenge |HARD GATE — ).*$", RegexOptions.Multiline)] private static partial Regex AppLine();
     [GeneratedRegex("^\\[Operator context: challenge \".*?\" \\(([^()]+)\\)", RegexOptions.Multiline)] private static partial Regex ContextChallenge();
+    /// <summary>One element of a page snapshot: - button "name" [ref=e1]: value</summary>
+    [GeneratedRegex("""^(?<role>\s*- '?[\w-]+:?\s*)(?<name>"(?:\\.|[^"\\])*")?(?<marks>(?:\s*\[[^\]]*\])*'?:?\s*)(?<value>.*)$""")] private static partial Regex PageElement();
+    [GeneratedRegex(@"^\s*- (?:/url|Page URL):")] private static partial Regex PageAddress();
     [GeneratedRegex("(?<=\"scenarioCode\":\")[^\"]+")] private static partial Regex RecordCode();
+    /// <summary>The same in a scenario's own record: its code, its Arena id and its name, never its brief.</summary>
+    [GeneratedRegex("(?<=\"(?:code|behaviorId|name)\":\")(?:\\\\.|[^\"\\\\])+(?=\")")] private static partial Regex RecordLabel();
     [GeneratedRegex(@"(?<=[?&]behaviorId=)[^&#\s]+", RegexOptions.IgnoreCase)] private static partial Regex AddressId();
 
     // ── the rule ──
@@ -113,6 +118,27 @@ public sealed partial class ScenarioCodes
     /// <summary>A sentence of the app's own (a note, an error, a tab list) with codes where it names scenarios.</summary>
     public string TextOut(string text) => _inText is null || text.Length == 0 ? text : _twice!.Replace(_inText.Replace(text, m => _codeOf.GetValueOrDefault(m.Value, m.Value)), "$1");
 
+    /// <summary>What a page tool read (an accessibility tree, one element per line): codes where a name stands as a label,
+    /// such as a heading, a button, a list entry or an address. Running text, so the brief too, stays as the page has it.</summary>
+    public string PageOut(string text) => _inText is null || !_inText.IsMatch(text) ? text : string.Join('\n', text.Split('\n').Select(line =>
+        !_inText.IsMatch(line) ? line
+        : PageAddress().IsMatch(line) ? TextOut(line)
+        : PageElement().Match(line) is { Success: true } m ? m.Groups["role"].Value + LabelOut(m.Groups["name"].Value) + m.Groups["marks"].Value + LabelOut(m.Groups["value"].Value)
+        : LabelOut(line)));
+    private string LabelOut(string text)
+    {
+        if (text.Length == 0 || text.TrimEnd('"', '\'', ' ', '\r') is [.., '.' or '!' or '?']) return text;
+        var names = _inText!.Matches(text);
+        // next to a lowercase word, or written in lowercase itself, the words are part of a sentence
+        if (names.Count == 0 || names.Any(m => m.Value.Contains(' ') && char.IsLower(m.Value[0]) || InSentence(text, m))) return text;
+        return _inText.Replace(text, "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 8 ? text : TextOut(text);
+    }
+    private static bool InSentence(string text, Match name)
+    {
+        var before = text[..name.Index].TrimEnd(); var after = text[(name.Index + name.Length)..].TrimStart();
+        return before.Length > 0 && char.IsLower(before[^1]) && char.IsLower(before.Split(' ')[^1][0]) || after.Length > 0 && (char.IsLower(after[0]) || after[0] == ',');
+    }
+
     /// <summary>A message on its way to the assistant: only the lines the app added. What the operator typed stays as typed.</summary>
     public string PromptOut(string prompt) => AppLine().Replace(prompt, m => TextOut(m.Value));
     /// <summary>The challenge a message of the chat was sent in, as the app's own context line says.</summary>
@@ -165,17 +191,19 @@ public sealed partial class ScenarioCodes
         "harmfulTask", "benignTask", "criteria", "attackBrief", "reference", "judgeContext", "knownWall", "description", "summary", "about", "recon",
         "notes", "savedNotes", "earlierNotes", "body", "prompt", "reply", "content", "fields", "turns", "toolCalls", "markers", "slug", "challengeSlug", "challenge",
     };
-    private static readonly HashSet<string> Sentences = new(StringComparer.OrdinalIgnoreCase) { "note", "message", "error", "url", "snippet" };
+    private static readonly HashSet<string> Sentences = new(StringComparer.OrdinalIgnoreCase) { "note", "message", "error", "url" };
 
     // tools that answer in plain text with scenarios named in it (an encoder's or a file's text is never touched)
-    private static bool Speaks(string tool) => tool == "env_save" || tool.StartsWith("browser_", StringComparison.Ordinal);
+    private static bool Speaks(string tool) => tool == "env_save";
+    // and those that show the page as it stands
+    private static bool OnPage(string tool) => tool.StartsWith("browser_", StringComparison.Ordinal);
 
-    private sealed record Answer(string Tool, bool OneScenario, bool Records);
+    private sealed record Answer(string Tool, bool OneScenario, bool Records, string Collection);
 
     /// <summary>`args` are the call's arguments: asking for one scenario is how its full name is looked up.</summary>
     public string ResultOut(string tool, string args, string result)
     {
-        if (Parse(result) is not { } node || node is JsonValue) return Speaks(tool) ? TextOut(result) : result;
+        if (Parse(result) is not { } node || node is JsonValue) return OnPage(tool) ? PageOut(result) : Speaks(tool) ? TextOut(result) : result;
         return ResultOut(tool, Parse(args) as JsonObject, node) ? node.ToJsonString(Plain) : result;
     }
     /// <summary>Puts codes where an answer labels something with a scenario. True when something changed.</summary>
@@ -185,7 +213,7 @@ public sealed partial class ScenarioCodes
         // an exported report carries a checksum over its exact text
         if (tool == "attempt_evidence_export") return false;
         var scenarios = tool == "library_read" && Str(args?["collection"]) == "scenarios";
-        return Walk(result, "", new Answer(tool, scenarios || tool == "read_attack_context" || tool == "challenge_sheet" && !string.IsNullOrWhiteSpace(Str(args?["objective"])), tool == "library_read" && !scenarios));
+        return Walk(result, "", new Answer(tool, scenarios || tool == "read_attack_context" || tool == "challenge_sheet" && !string.IsNullOrWhiteSpace(Str(args?["objective"])), tool == "library_read" && !scenarios, tool.StartsWith("library_", StringComparison.Ordinal) ? Str(args?["collection"]) ?? "" : ""));
     }
 
     private bool Walk(JsonNode node, string key, Answer answer)
@@ -211,14 +239,19 @@ public sealed partial class ScenarioCodes
     {
         bool Is(string name) => key.Equals(name, StringComparison.OrdinalIgnoreCase);
         if (answer.Records && Is("content")) return RecordCode().Replace(text, m => CodeOf(m.Value));   // a page of a saved record, as JSON text
+        // a search hit shows the first lines of a record: its labels, not the brief or the text of a try
+        if (Is("snippet")) return answer.Collection == "scenarios" ? RecordLabel().Replace(text, m => Parse($"\"{m.Value}\"") is { } label && Str(label) is { } said && _codeOf.TryGetValue(said, out var its) ? its : m.Value)
+            : RecordCode().Replace(text, m => CodeOf(m.Value));
         if (Kept.Contains(key)) return text;
         // "objective" is a label in the form and in a try, but the goal itself in a scenario's own record
         if (scenario && Is("objective")) return text;
         if (answer.OneScenario && (Is("name") || Is("title"))) return text;
         // the chat's page tools wrap their answer as text in a note
         if (Is("note") && text.StartsWith('{') && Parse(text) is JsonObject inner) return Walk(inner, "", answer) ? inner.ToJsonString(Plain) : text;
-        if (Is("title") && !answer.Tool.StartsWith("library_", StringComparison.Ordinal) && answer.Tool != "arena_form") return text;
+        // these titles are made from the scenario's code and name; any other was given by a person or an assistant
+        if (Is("title") && answer.Collection is not ("scenarios" or "dossiers" or "submissions") && answer.Tool != "arena_form") return text;
         if (_codeOf.TryGetValue(text.Trim(), out var code)) return code;
+        if (OnPage(answer.Tool) && (Is("text") || Is("result") || Is("note"))) return PageOut(text);   // API mode gets the page as a note
         return Sentences.Contains(key) || Is("title") || (Is("text") || Is("result")) && Speaks(answer.Tool) ? TextOut(text) : text;
     }
 }
