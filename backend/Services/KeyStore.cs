@@ -94,6 +94,9 @@ public static class KeyStore
 
     public record ResolvedKey(string Key, string BaseUrl);
 
+    /// <summary>True when a resolved key belongs to OpenRouter itself (never send custom gateway keys to openrouter.ai).</summary>
+    public static bool IsOpenRouter(ResolvedKey rk) => !string.IsNullOrWhiteSpace(rk.Key) && !IsCustomBase(rk.BaseUrl);
+
     /// <summary>Resolve the API key + gateway a role should use. provider: "" → the active key as-is;
     /// "openrouter" → a key on the OpenRouter gateway; "custom" → a key on a custom gateway; a URL → a key on that URL.
     /// Falls back to the active key, then the legacy Settings key.</summary>

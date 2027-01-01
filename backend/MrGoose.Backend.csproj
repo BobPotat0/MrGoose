@@ -29,4 +29,8 @@
     <PackageReference Include="PdfPig" Version="0.1.9" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="MrGoose.Backend.Tests" />
+  </ItemGroup>
+
 </Project>
