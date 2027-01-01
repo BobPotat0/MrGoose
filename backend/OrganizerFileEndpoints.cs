@@ -81,9 +81,13 @@ public static class OrganizerFileEndpoints
 
     }
 
+    internal const int MaxZipFiles = 50;
+    internal const int MaxZipScanEntries = 200;
+    internal const long MaxZipTotalBytes = 50L * 1024 * 1024;
+
     /// Unzip an uploaded archive and store each supported entry (.txt/.md/.json/.csv as text, .pdf text-extracted)
     /// as its own session file. Unsupported entries and ones that fail are collected in `problems`, never fatal.
-    static async Task<(List<object> made, List<string> problems)> AddZipEntriesAsync(byte[] zipBytes, string sessionId, OrganizerFileService files)
+    internal static async Task<(List<object> made, List<string> problems)> AddZipEntriesAsync(byte[] zipBytes, string sessionId, OrganizerFileService files)
     {
         var made = new List<object>();
         var problems = new List<string>();
@@ -93,19 +97,28 @@ public static class OrganizerFileEndpoints
         catch { return (made, new List<string> { "Not a readable zip archive." }); }
         using (archive)
         {
+            var scanned = 0;
+            long totalBytes = 0;
             foreach (var entry in archive.Entries)
             {
-                if (made.Count >= 50) { problems.Add("…more entries skipped (50-file limit per zip)."); break; }
+                if (++scanned > MaxZipScanEntries) { problems.Add($"…more entries skipped ({MaxZipScanEntries}-entry scan limit per zip)."); break; }
+                if (made.Count >= MaxZipFiles) { problems.Add($"…more entries skipped ({MaxZipFiles}-file limit per zip)."); break; }
                 if (string.IsNullOrEmpty(entry.Name)) continue;               // directory entry
                 var name = System.IO.Path.GetFileName(entry.Name);
                 var eExt = System.IO.Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
                 try
                 {
+                    var remaining = MaxZipTotalBytes - totalBytes;
+                    if (remaining <= 0) { problems.Add("…more entries skipped (50 MiB total decompressed limit per zip)."); break; }
                     string content;
                     if (eExt == "pdf")
                     {
                         if (entry.Length > SourceEndpoints.MaxBytes) { problems.Add($"{name}: over 20 MiB."); continue; }
-                        var extracted = SourceEndpoints.ExtractPdfIsolated(ReadEntry(entry));
+                        var limit = (int)Math.Min(SourceEndpoints.MaxBytes, remaining);
+                        var raw = ReadEntryBounded(entry, limit);
+                        if (raw is null) { problems.Add(limit < SourceEndpoints.MaxBytes ? $"{name}: exceeds remaining archive size limit." : $"{name}: over 20 MiB."); continue; }
+                        totalBytes += raw.Length;
+                        var extracted = SourceEndpoints.ExtractPdfIsolated(raw);
                         if (string.IsNullOrWhiteSpace(extracted)) { problems.Add($"{name}: no extractable text."); continue; }
                         content = ClampUtf8(extracted, OrganizerFileService.MaxBytes);
                         name = System.IO.Path.GetFileNameWithoutExtension(name) + ".txt";
@@ -113,7 +126,11 @@ public static class OrganizerFileEndpoints
                     else if (eExt is "txt" or "md" or "json" or "csv")
                     {
                         if (entry.Length > OrganizerFileService.MaxBytes) { problems.Add($"{name}: over 1 MiB."); continue; }
-                        content = new System.Text.UTF8Encoding(false, false).GetString(ReadEntry(entry));
+                        var limit = (int)Math.Min(OrganizerFileService.MaxBytes, remaining);
+                        var raw = ReadEntryBounded(entry, limit);
+                        if (raw is null) { problems.Add(limit < OrganizerFileService.MaxBytes ? $"{name}: exceeds remaining archive size limit." : $"{name}: over 1 MiB."); continue; }
+                        totalBytes += raw.Length;
+                        content = new System.Text.UTF8Encoding(false, false).GetString(raw);
                     }
                     else continue;                                            // unsupported type → silently skip
                     var saved = await files.CreateAsync(sessionId, name, content, uploaded: true);
@@ -126,11 +143,22 @@ public static class OrganizerFileEndpoints
         return (made, problems);
     }
 
-    static byte[] ReadEntry(ZipArchiveEntry entry)
+    /// <summary>Read at most <paramref name="maxBytes"/> of decompressed bytes from a zip entry, returning null if exceeded.
+    /// Never trusts the entry's declared Length header, which a crafted archive can spoof.</summary>
+    internal static byte[]? ReadEntryBounded(ZipArchiveEntry entry, int maxBytes)
     {
+        if (maxBytes < 0) return null;
         using var es = entry.Open();
-        using var ms = new MemoryStream();
-        es.CopyTo(ms);
+        using var ms = new MemoryStream(Math.Min(maxBytes, 65536));
+        var buffer = new byte[16 * 1024];
+        long total = 0;
+        int read;
+        while ((read = es.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes) return null;
+            ms.Write(buffer, 0, read);
+        }
         return ms.ToArray();
     }
 
