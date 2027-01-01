@@ -11,6 +11,7 @@
 // Mr Goose's own structured operations (arena_form, arena_write, …) do not come through here; they are our code and
 // carry their own refusal.
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 /** Runs in the page (check and backstop share it): a short reason if `node` is a launch/submit control, else ''. */
@@ -152,8 +153,15 @@ class LaunchGuard {
     }
     if (name === 'browser_file_upload') {
       const paths = Array.isArray(args.paths) ? args.paths : [];
-      const inside = file => { if (!this.uploadRoot || typeof file !== 'string' || !path.isAbsolute(file)) return false;
-        const rel = path.relative(path.resolve(this.uploadRoot), path.resolve(file)); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+      const inside = file => {
+        if (!this.uploadRoot || typeof file !== 'string' || !path.isAbsolute(file)) return false;
+        try {
+          const root = fs.realpathSync(this.uploadRoot);
+          const target = fs.realpathSync(file);
+          const rel = path.relative(root, target);
+          return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+        } catch { return false; }
+      };
       if (!paths.every(inside)) return refuse('UPLOAD_DENIED', 'Only files from this chat\'s Mr Goose session folder can be uploaded.');
       return this.call(name, args);
     }
